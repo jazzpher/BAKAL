@@ -1,0 +1,61 @@
+// Live-bot CPU/GPU cost breakdown. Usage: node tests/prof.mjs 1366x768 [scale]
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DIST = path.resolve(__dirname, '..', 'dist');
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const f = path.join(DIST, u.pathname === '/' ? 'index.html' : u.pathname);
+  if (!fs.existsSync(f)) { res.writeHead(404); res.end(); return; }
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+  fs.createReadStream(f).pipe(res);
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const size = (process.argv[2] || '1366x768').split('x').map(Number);
+const fixedScale = process.argv[3] ? Number(process.argv[3]) : 0;
+const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--ignore-gpu-blocklist', '--enable-webgl', '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding'] });
+const page = await (await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: 1 })).newPage();
+page.on('console', (m) => { if (m.type() === 'error') console.log('ERR', m.text()); });
+await page.goto(`http://127.0.0.1:${server.address().port}/index.html?debug=1`, { waitUntil: 'load' });
+await page.waitForFunction(() => document.getElementById('loading')?.classList.contains('is-done'), null, { timeout: 60000 });
+const out = await page.evaluate(async (fixedScale) => {
+  const B = window.__bakal;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  B.startMatch();
+  if (fixedScale) B.setQuality(fixedScale, true);
+  await sleep(1200);
+  const comp = B.getComposer();
+  const orig = comp.render.bind(comp);
+  const gl = B.renderer.getContext();
+  const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+  const pending = [];
+  let gpu = [];
+  const poll = () => { while (pending.length) { const q = pending[0]; if (!gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) break; const ns = gl.getQueryParameter(q, gl.QUERY_RESULT); const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT); gl.deleteQuery(q); pending.shift(); if (!disjoint) gpu.push(ns / 1e6); } };
+  let cpu = [];
+  comp.render = (...a) => { if (recording) poll(); const q = recording ? gl.createQuery() : null; if (q) gl.beginQuery(ext.TIME_ELAPSED_EXT, q); const t0 = performance.now(); orig(...a); if (recording) { cpu.push(performance.now() - t0); gl.endQuery(ext.TIME_ELAPSED_EXT); pending.push(q); } };
+  let recording = false;
+  const med = (arr) => { const s = [...arr].sort((a, b) => a - b); return s.length ? +s[Math.floor(s.length / 2)].toFixed(2) : null; };
+  const p90 = (arr) => { const s = [...arr].sort((a, b) => a - b); return s.length ? +s[Math.floor(s.length * 0.9)].toFixed(2) : null; };
+  const count = async (ms) => {
+    cpu = []; gpu = []; let frames = 0; const t0 = performance.now(); recording = true;
+    await new Promise((res) => { const tick = () => { frames++; if (performance.now() - t0 < ms) requestAnimationFrame(tick); else res(); }; requestAnimationFrame(tick); });
+    recording = false; await sleep(150); poll();
+    const q = B.getQuality();
+    let meshes = 0, sprites = 0, visible = 0;
+    B.scene.traverse((o) => { if (o.isMesh) { meshes++; if (o.visible) visible++; } if (o.isSprite) sprites++; });
+    return { fps: +(frames / ((performance.now() - t0) / 1000)).toFixed(1), gpuMed: med(gpu), gpuN: gpu.length, cpuMed: med(cpu), cpuP90: p90(cpu), frames, calls: q.calls, tris: q.triangles, canvas: q.canvas.join('x'), bloom: q.bloom, meshes, visible, sprites, bots: B.getState().bots.map((b) => `${b.name}:${b.state}:${b.alive ? 1 : 0}`).join(' ') };
+  };
+  const res = {};
+  res.live1 = await count(4000);
+  res.live2 = await count(4000);
+  B.freezeBots(true); await sleep(600);
+  res.frozen = await count(4000);
+  B.freezeBots(false); await sleep(600);
+  res.live3 = await count(4000);
+  return res;
+}, fixedScale);
+for (const [k, v] of Object.entries(out)) console.log(k, JSON.stringify(v));
+await browser.close(); server.close();

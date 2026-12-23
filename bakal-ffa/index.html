@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0d10" />
+    <meta
+      name="description"
+      content="BAKAL is an original free-for-all deathmatch FPS for your browser. Seven fighters, one AKM-inspired 7.62 rifle, and a foundry yard with no allies."
+    />
+    <title>BAKAL // Free-for-All Deathmatch</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23101417'/%3E%3Cpath d='M16 4 27 10.5v11L16 28 5 21.5v-11L16 4Zm0 3.6L8 12.2v7.6l8 4.6 8-4.6v-7.6l-8-4.6Zm-4 4.4h8v2.3h-2.7v5.9h-2.6v-5.9H12V12Z' fill='%23ff9a3c'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas" aria-label="BAKAL game view"></canvas>
+
+      <!-- In-world bot nameplates are drawn here -->
+      <div id="world-tags" class="world-tags" aria-hidden="true"></div>
+
+      <!-- GAME HUD -->
+      <div id="hud" class="hud is-hidden" aria-hidden="true">
+        <div class="hud-vignette"></div>
+        <div id="damage-flash" class="damage-flash"></div>
+        <div id="low-health" class="low-health"></div>
+
+        <section class="hud-topleft">
+          <div class="radar-shell">
+            <canvas id="radar" width="200" height="200"></canvas>
+            <div class="radar-label"><span>LIVE RADAR</span><span>SECTOR 07</span></div>
+          </div>
+          <div class="vitals">
+            <div class="vitals-top">
+              <span class="vitals-name">YOU <em>//</em> BAGONG BAKAL</span>
+              <span class="vitals-number"><b id="hp-value">100</b><small>HP</small></span>
+            </div>
+            <div class="hp-track"><div id="hp-bar" class="hp-fill"></div><div class="hp-ticks"></div></div>
+            <div class="vitals-bottom"><span id="hp-status">COMBAT READY</span><span id="streak-value">STREAK 0</span></div>
+          </div>
+        </section>
+
+        <section class="hud-topcenter">
+          <div class="match-chip"><span class="chip-dot"></span> FREE-FOR-ALL <i>//</i> SOLO DEATHMATCH</div>
+          <div class="timer-wrap">
+            <div class="timer-side"><span>FIRST TO</span><b>20</b></div>
+            <div id="timer" class="timer">05:00</div>
+            <div class="timer-side right"><span>LEADER</span><b id="leader-name">YOU</b></div>
+          </div>
+        </section>
+
+        <section class="hud-topright">
+          <div class="leaderboard">
+            <div class="panel-heading"><span>STANDINGS</span><span class="panel-tag">FFA // 07</span></div>
+            <div id="leaderboard-rows" class="leaderboard-rows"></div>
+          </div>
+          <div id="killfeed" class="killfeed" aria-live="polite"></div>
+        </section>
+
+        <div id="crosshair" class="crosshair">
+          <i class="ch ch-top"></i>
+          <i class="ch ch-bottom"></i>
+          <i class="ch ch-left"></i>
+          <i class="ch ch-right"></i>
+          <i class="ch-dot"></i>
+          <div id="hitmarker" class="hitmarker"><i></i><i></i><i></i><i></i></div>
+        </div>
+
+        <div id="kill-banner" class="kill-banner"></div>
+        <div id="streak-banner" class="streak-banner"></div>
+        <div id="hint" class="hint"></div>
+        <div id="spawn-shield" class="spawn-shield is-hidden">SPAWN SHIELD ACTIVE</div>
+
+        <div class="hud-bottomleft">
+          <div class="weapon-mode"><span class="mode-dot"></span><span id="weapon-mode-text">AUTO</span><i>//</i><span>7.62×39</span><i>//</i><span>600 RPM</span></div>
+          <div class="hud-controls">
+            <span><kbd>LMB</kbd> FIRE</span>
+            <span><kbd>RMB</kbd> AIM</span>
+            <span><kbd>R</kbd> RELOAD</span>
+            <span><kbd>SHIFT</kbd> SPRINT</span>
+            <span><kbd>C</kbd> CROUCH</span>
+            <span><kbd>SPACE</kbd> JUMP</span>
+          </div>
+        </div>
+
+        <div class="hud-bottomright">
+          <div class="weapon-hud">
+            <div class="weapon-hud-top">
+              <div class="weapon-id"><b>KALASAG-47</b><span>7.62 ASSAULT RIFLE</span></div>
+              <div class="ammo-block"><span id="ammo-mag">30</span><small>/</small><span id="ammo-reserve">150</span></div>
+            </div>
+            <div class="ammo-track"><div id="ammo-bar" class="ammo-fill"></div></div>
+            <div class="weapon-hud-bottom"><span id="reload-status">MAGAZINE READY</span><span id="accuracy-value">ACC 0%</span></div>
+          </div>
+        </div>
+
+        <div id="respawn-overlay" class="respawn-overlay is-hidden">
+          <div class="respawn-kicker">YOU WERE ELIMINATED</div>
+          <div class="respawn-killer">BY <b id="respawn-killer">TALON</b></div>
+          <div class="respawn-count"><span id="respawn-count">3.0</span><small>SECONDS TO REDEPLOY</small></div>
+          <div class="respawn-bar"><div id="respawn-progress"></div></div>
+          <div class="respawn-tip" id="respawn-tip">Keep moving. Standing still makes you an easy target.</div>
+        </div>
+
+        <div id="match-start" class="match-start is-hidden">
+          <div class="match-start-kicker">BAKAL WORKS // FOUNDRY YARD</div>
+          <div class="match-start-title">NO ALLIES. NO MERCY.</div>
+          <div class="match-start-sub">FIRST TO 20 ELIMINATIONS WINS</div>
+        </div>
+      </div>
+
+      <!-- MAIN MENU -->
+      <div id="menu" class="overlay menu-overlay">
+        <div class="menu-wash"></div>
+        <header class="menu-top">
+          <div class="brand-chip">
+            <svg viewBox="0 0 32 32" class="brand-mark" aria-hidden="true"><path d="M16 2 29 9.5v13L16 30 3 22.5v-13L16 2Zm0 4.2L7 11v10l9 5.2 9-5.2V11l-9-4.8Zm-4.6 5.3h9.2v2.6h-3.1v6.8h-3v-6.8h-3.1v-2.6Z" fill="currentColor"/></svg>
+            <span>BAKAL WORKS</span><i>//</i><span>COMBAT SIM 07</span>
+          </div>
+          <button id="menu-fullscreen" class="icon-btn" type="button" aria-label="Toggle fullscreen" title="Fullscreen">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></svg>
+            <span>FULLSCREEN</span>
+          </button>
+        </header>
+
+        <main class="menu-main">
+          <section class="hero">
+            <div class="eyebrow"><span class="live-dot"></span> SOLO FREE-FOR-ALL DEATHMATCH</div>
+            <h1 class="logo" aria-label="BAKAL">BAKAL<span class="logo-dot">.</span></h1>
+            <div class="logo-sub"><span>FFA</span> <i>//</i> FOUNDRY YARD</div>
+            <p class="tagline">Tunog bakal. Walang kakampi.</p>
+            <p class="lede">Seven fighters. One rifle. No allies. Outgun everyone in the old foundry before the yard claims you.</p>
+
+            <div class="match-facts" aria-label="Match details">
+              <div><b>07</b><span>FIGHTERS</span></div>
+              <div><b>20</b><span>KILLS TO WIN</span></div>
+              <div><b>05:00</b><span>TIME LIMIT</span></div>
+              <div><b>1v6</b><span>EVERYONE IS A TARGET</span></div>
+            </div>
+
+            <div class="menu-actions">
+              <button id="btn-deploy" class="btn btn-primary" type="button">
+                <span class="btn-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5 19 12 5 19.5v-15Z" fill="currentColor"/></svg></span>
+                <span class="btn-copy"><b>DEPLOY</b><small>ENTER THE YARD</small></span>
+                <span class="btn-key">CLICK TO LOCK MOUSE</span>
+              </button>
+              <div class="headphone-note">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1v-5Zm16 0h-3v6h2a1 1 0 0 0 1-1v-5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+                <span>Headphones recommended. The gunshots bite.</span>
+              </div>
+            </div>
+
+            <div class="settings-panel" aria-label="Match settings">
+              <div class="setting-row">
+                <div class="setting-label"><span>BOT SKILL</span><small>How hard they fight back</small></div>
+                <div class="segmented" id="difficulty-group" role="group" aria-label="Bot difficulty">
+                  <button type="button" data-difficulty="rookie">ROOKIE</button>
+                  <button type="button" data-difficulty="regular" class="is-active">REGULAR</button>
+                  <button type="button" data-difficulty="veteran">VETERAN</button>
+                </div>
+              </div>
+              <div class="setting-row sliders-row">
+                <label class="slider-field" for="sensitivity">
+                  <span class="setting-label"><span>MOUSE SENSITIVITY</span><small id="sensitivity-value">1.00</small></span>
+                  <input id="sensitivity" type="range" min="0.3" max="2.5" step="0.05" value="1" />
+                </label>
+                <label class="slider-field" for="volume">
+                  <span class="setting-label"><span>MASTER VOLUME</span><small id="volume-value">75%</small></span>
+                  <input id="volume" type="range" min="0" max="100" step="1" value="75" />
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <aside class="menu-aside">
+            <div class="weapon-card">
+              <div class="weapon-card-top"><span>ISSUED WEAPON</span><span class="weapon-serial">SN 762-047</span></div>
+              <div class="weapon-name">KALASAG<span>-47</span></div>
+              <div class="weapon-type">AKM-INSPIRED ASSAULT RIFLE</div>
+              <div class="weapon-specs">
+                <div><b>7.62×39</b><span>CALIBER</span></div>
+                <div><b>600</b><span>ROUNDS / MIN</span></div>
+                <div><b>30</b><span>ROUND MAG</span></div>
+              </div>
+              <div class="weapon-note"><i></i> Full-auto. Heavy alloy report. One-hit headshots are not promised, so aim twice.</div>
+            </div>
+          </aside>
+        </main>
+
+        <footer class="menu-footer">
+          <div class="control-strip">
+            <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> MOVE</span>
+            <span><kbd>MOUSE</kbd> LOOK</span>
+            <span><kbd>LMB</kbd> FIRE</span>
+            <span><kbd>RMB</kbd> AIM DOWN SIGHTS</span>
+            <span><kbd>R</kbd> RELOAD</span>
+            <span><kbd>SHIFT</kbd> SPRINT</span>
+            <span><kbd>C</kbd> CROUCH</span>
+            <span><kbd>SPACE</kbd> JUMP</span>
+            <span><kbd>ESC</kbd> PAUSE</span>
+          </div>
+          <div class="menu-legal">ORIGINAL BROWSER FPS <i>//</i> NO PUBG ASSETS USED <i>//</i> DESKTOP + MOUSE</div>
+        </footer>
+      </div>
+
+      <!-- PAUSE -->
+      <div id="pause" class="overlay pause-overlay is-hidden">
+        <div class="pause-card">
+          <div class="eyebrow"><span class="live-dot is-muted"></span> SIMULATION ON HOLD</div>
+          <h2>PAUSED</h2>
+          <p class="pause-copy">Catch your breath. The bots will wait, even if they would rather not.</p>
+
+          <div class="pause-settings">
+            <div class="setting-row">
+              <div class="setting-label"><span>BOT SKILL</span><small>Changes apply on next match</small></div>
+              <div class="segmented" id="pause-difficulty-group" role="group" aria-label="Bot difficulty">
+                <button type="button" data-difficulty="rookie">ROOKIE</button>
+                <button type="button" data-difficulty="regular" class="is-active">REGULAR</button>
+                <button type="button" data-difficulty="veteran">VETERAN</button>
+              </div>
+            </div>
+            <div class="setting-row sliders-row">
+              <label class="slider-field" for="pause-sensitivity">
+                <span class="setting-label"><span>MOUSE SENSITIVITY</span><small id="pause-sensitivity-value">1.00</small></span>
+                <input id="pause-sensitivity" type="range" min="0.3" max="2.5" step="0.05" value="1" />
+              </label>
+              <label class="slider-field" for="pause-volume">
+                <span class="setting-label"><span>MASTER VOLUME</span><small id="pause-volume-value">75%</small></span>
+                <input id="pause-volume" type="range" min="0" max="100" step="1" value="75" />
+              </label>
+            </div>
+          </div>
+
+          <div class="pause-actions">
+            <button id="btn-resume" class="btn btn-primary" type="button">
+              <span class="btn-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5 19 12 5 19.5v-15Z" fill="currentColor"/></svg></span>
+              <span class="btn-copy"><b>RESUME</b><small>BACK TO THE FIGHT</small></span>
+            </button>
+            <div class="pause-secondary">
+              <button id="btn-restart" class="btn btn-ghost" type="button">RESTART MATCH</button>
+              <button id="btn-quit" class="btn btn-ghost" type="button">LEAVE TO MENU</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- END OF MATCH -->
+      <div id="end" class="overlay end-overlay is-hidden">
+        <div class="end-shell">
+          <div id="end-kicker" class="eyebrow"><span class="live-dot"></span> MATCH COMPLETE</div>
+          <h2 id="end-title">VICTORY</h2>
+          <p id="end-subtitle" class="end-subtitle">The yard is yours. For now.</p>
+          <div class="end-grid">
+            <div class="end-panel">
+              <div class="panel-heading"><span>FINAL STANDINGS</span><span class="panel-tag">FFA // 07</span></div>
+              <div id="end-standings" class="end-standings"></div>
+            </div>
+            <div class="end-panel">
+              <div class="panel-heading"><span>YOUR PERFORMANCE</span><span class="panel-tag">DEBRIEF</span></div>
+              <div id="end-stats" class="end-stats"></div>
+            </div>
+          </div>
+          <div class="end-actions">
+            <button id="btn-rematch" class="btn btn-primary" type="button">
+              <span class="btn-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5 19 12 5 19.5v-15Z" fill="currentColor"/></svg></span>
+              <span class="btn-copy"><b>REMATCH</b><small>RUN IT BACK</small></span>
+            </button>
+            <button id="btn-menu" class="btn btn-ghost" type="button">MAIN MENU</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="loading" class="loading-overlay">
+        <div class="loading-mark">
+          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 29 9.5v13L16 30 3 22.5v-13L16 2Zm0 4.2L7 11v10l9 5.2 9-5.2V11l-9-4.8Zm-4.6 5.3h9.2v2.6h-3.1v6.8h-3v-6.8h-3.1v-2.6Z" fill="currentColor"/></svg>
+          <b>BAKAL</b>
+        </div>
+        <div class="loading-copy">HEATING THE FOUNDRY <span class="loading-dots">...</span></div>
+      </div>
+
+      <div id="viewport-warning" class="viewport-warning">
+        <div>
+          <b>BAKAL</b>
+          <p>This fight needs a keyboard and mouse. Open it on a desktop or laptop for the full experience.</p>
+        </div>
+      </div>
+
+      <div id="rotate-hint" class="rotate-hint">Rotate your device or use a desktop for the full BAKAL experience.</div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

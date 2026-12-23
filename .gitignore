@@ -1,0 +1,11 @@
+# Local OpenBot workspace state
+.agents/
+.claude/
+
+# Dependencies
+bakal-ffa/node_modules/
+
+# Test screenshots and scratch logs (regenerate with bakal-ffa/tests)
+bakal-ffa/shots/
+bakal-ffa/*-out.txt
+*.log
