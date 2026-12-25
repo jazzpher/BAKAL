@@ -74,7 +74,62 @@ export class HUD {
     this._streakTimer = null;
     this._hitTimer = null;
     this._crossTimer = null;
-    this._radarTime = 0;
+    this._radarTime = -1;
+    this._radarColliders = null;
+    this._radarBgCanvas = this._buildRadarBg();
+    this._radarRimCanvas = this._buildRadarRim();
+  }
+
+  _buildRadarBg() {
+    const W = 200;
+    const C = 100;
+    const R = 97;
+    const cv = document.createElement('canvas');
+    cv.width = W;
+    cv.height = W;
+    const ctx = cv.getContext('2d');
+    ctx.beginPath();
+    ctx.arc(C, C, R, 0, Math.PI * 2);
+    ctx.clip();
+    const bg = ctx.createRadialGradient(C, C, 4, C, C, R);
+    bg.addColorStop(0, 'rgba(18,24,26,0.42)');
+    bg.addColorStop(0.75, 'rgba(8,12,14,0.3)');
+    bg.addColorStop(1, 'rgba(4,7,9,0.55)');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, W);
+    ctx.strokeStyle = 'rgba(255,225,185,0.1)';
+    ctx.lineWidth = 1;
+    for (const rr of [R * 0.34, R * 0.67]) {
+      ctx.beginPath();
+      ctx.arc(C, C, rr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(C, 0);
+    ctx.lineTo(C, W);
+    ctx.moveTo(0, C);
+    ctx.lineTo(W, C);
+    ctx.stroke();
+    return cv;
+  }
+
+  _buildRadarRim() {
+    const W = 200;
+    const C = 100;
+    const R = 97;
+    const cv = document.createElement('canvas');
+    cv.width = W;
+    cv.height = W;
+    const ctx = cv.getContext('2d');
+    ctx.beginPath();
+    ctx.arc(C, C, R, 0, Math.PI * 2);
+    ctx.clip();
+    const rim = ctx.createRadialGradient(C, C, R * 0.68, C, C, R);
+    rim.addColorStop(0, 'rgba(0,0,0,0)');
+    rim.addColorStop(1, 'rgba(0,0,0,0.48)');
+    ctx.fillStyle = rim;
+    ctx.fillRect(0, 0, W, W);
+    return cv;
   }
 
   setHudVisible(v) {
@@ -103,6 +158,7 @@ export class HUD {
     this.hideHint();
     this.spawnShield.classList.add('is-hidden');
     this._cache = {};
+    this._radarTime = -1;
   }
 
   showMatchStart() {
@@ -196,6 +252,7 @@ export class HUD {
   }
 
   updateTimer(timeLeft, leaderName) {
+    this._cache.timeLeftRaw = timeLeft;
     const t = Math.max(0, Math.ceil(timeLeft));
     const str = `${pad2(Math.floor(t / 60))}:${pad2(t % 60)}`;
     if (this._cache.timer !== str) {
@@ -224,7 +281,7 @@ export class HUD {
     let status = 'MAGAZINE READY';
     let cls = '';
     if (ps.reloading) {
-      const pct = clamp(1 - ps.reloadT / reloadDuration, 0, 1);
+      const pct = clamp(1 - ps.reloadT / Math.max(0.1, reloadDuration), 0, 1);
       status = `RELOADING // ${Math.round(pct * 100)}%`;
       cls = 'is-reloading';
     } else if (ps.mag === 0) {
@@ -245,18 +302,24 @@ export class HUD {
       this._cache.acc = accText;
       this.accuracyValue.textContent = accText;
     }
-    let mode = 'AUTO';
+    const baseMode = ps.fireMode === 'single' ? 'SINGLE' : 'AUTO';
+    let mode = baseMode;
     if (ps.reloading) mode = 'RELOAD';
     else if (sprinting) mode = 'SPRINT';
-    else if (adsAmount > 0.55) mode = 'ADS';
-    else if (ps.crouching) mode = 'CROUCH';
+    else if (adsAmount > 0.55) mode = `ADS · ${baseMode}`;
+    else if (ps.crouching) mode = `CROUCH · ${baseMode}`;
     if (this._cache.mode !== mode) {
       this._cache.mode = mode;
       this.weaponMode.textContent = mode;
     }
 
-    // Dynamic crosshair gap
-    const gap = Math.round(6 + ps.bloom * 520 + (moving ? 2.5 : 0) + (sprinting ? 7 : 0));
+    // Dynamic crosshair gap reflecting live spread, stance, movement, and recoil kick
+    const spd = Math.hypot(ps.velX || 0, ps.velZ || 0);
+    const crouchMul = ps.crouching ? 0.72 : 1.0;
+    const moveGap = clamp(spd / 5.0, 0, 1) * 5.0 + (sprinting ? 7.5 : 0);
+    const airGap = ps.onGround === false ? 9 : 0;
+    const recoilGap = Math.abs(ps.recoilVelPitch || 0) * 14 + (ps.bloom || 0) * 520;
+    const gap = Math.round(clamp((6 + recoilGap + moveGap + airGap) * crouchMul * (1 - adsAmount * 0.45), 3, 28));
     const gapStr = `${gap}px`;
     if (this._cache.gap !== gapStr) {
       this._cache.gap = gapStr;
@@ -282,7 +345,13 @@ export class HUD {
       })
       .join('');
     this.leaderboardRows.innerHTML = html;
-    if (standings[0]) this.updateTimer(parseFloat(this._cache.timeLeftRaw || '300'), standings[0].kind === 'player' ? 'YOU' : standings[0].name);
+    if (standings[0]) {
+      const ln = standings[0].kind === 'player' ? 'YOU' : standings[0].name;
+      if (this._cache.leader !== ln) {
+        this._cache.leader = ln;
+        this.leaderName.textContent = ln;
+      }
+    }
   }
 
   /* ----------------------------- Kill feedback ----------------------------- */
@@ -401,16 +470,23 @@ export class HUD {
   /* ----------------------------- Radar ----------------------------- */
 
   drawRadar(player, ps, bots, colliders, time) {
+    if (this._radarTime >= 0 && time - this._radarTime < 0.033 && time >= this._radarTime) return;
+    this._radarTime = time;
+
     const ctx = this.radarCtx;
     const W = 200;
     const C = 100;
     const R = 97;
     const scale = 3.15;
-    const yaw = player.yaw;
+    const yaw = ps.yaw;
     const cs = Math.cos(yaw);
     const sn = Math.sin(yaw);
     const px = player.x;
     const pz = player.z;
+
+    if (!this._radarColliders) {
+      this._radarColliders = colliders.filter((col) => col.kind !== 'wall' && col.kind !== 'lamp');
+    }
 
     ctx.clearRect(0, 0, W, W);
     ctx.save();
@@ -418,49 +494,36 @@ export class HUD {
     ctx.arc(C, C, R, 0, Math.PI * 2);
     ctx.clip();
 
-    // Subtle glass backing
-    const bg = ctx.createRadialGradient(C, C, 4, C, C, R);
-    bg.addColorStop(0, 'rgba(18,24,26,0.42)');
-    bg.addColorStop(0.75, 'rgba(8,12,14,0.3)');
-    bg.addColorStop(1, 'rgba(4,7,9,0.55)');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, W, W);
+    // Pre-rendered glass backing, grid rings, and crosshairs
+    ctx.drawImage(this._radarBgCanvas, 0, 0);
 
-    // Grid rings and cross hairs
-    ctx.strokeStyle = 'rgba(255,225,185,0.1)';
+    // Cover footprints (inlined transforms, zero per-box array allocations)
+    const rcols = this._radarColliders;
     ctx.lineWidth = 1;
-    for (const rr of [R * 0.34, R * 0.67]) {
-      ctx.beginPath();
-      ctx.arc(C, C, rr, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.beginPath();
-    ctx.moveTo(C, 0);
-    ctx.lineTo(C, W);
-    ctx.moveTo(0, C);
-    ctx.lineTo(W, C);
-    ctx.stroke();
+    for (let i = 0; i < rcols.length; i++) {
+      const col = rcols[i];
+      const dx0 = col.minX - px;
+      const dx1 = col.maxX - px;
+      const dz0 = col.minZ - pz;
+      const dz1 = col.maxZ - pz;
 
-    const tx = (wx, wz) => {
-      const dx = wx - px;
-      const dz = wz - pz;
-      return [C + (dx * cs - dz * sn) * scale, C + (dx * sn + dz * cs) * scale];
-    };
+      const ax = C + (dx0 * cs - dz0 * sn) * scale;
+      const ay = C + (dx0 * sn + dz0 * cs) * scale;
+      const bx = C + (dx1 * cs - dz0 * sn) * scale;
+      const by = C + (dx1 * sn + dz0 * cs) * scale;
+      const cx = C + (dx1 * cs - dz1 * sn) * scale;
+      const cy = C + (dx1 * sn + dz1 * cs) * scale;
+      const dx = C + (dx0 * cs - dz1 * sn) * scale;
+      const dy = C + (dx0 * sn + dz1 * cs) * scale;
 
-    // Cover footprints
-    for (const col of colliders) {
-      if (col.kind === 'wall' || col.kind === 'lamp') continue;
-      const a = tx(col.minX, col.minZ);
-      const b = tx(col.maxX, col.minZ);
-      const c2 = tx(col.maxX, col.maxZ);
-      const d = tx(col.minX, col.maxZ);
-      if (Math.max(a[0], b[0], c2[0], d[0]) < -40 || Math.min(a[0], b[0], c2[0], d[0]) > 240) continue;
-      if (Math.max(a[1], b[1], c2[1], d[1]) < -40 || Math.min(a[1], b[1], c2[1], d[1]) > 240) continue;
+      if (Math.max(ax, bx, cx, dx) < -40 || Math.min(ax, bx, cx, dx) > 240) continue;
+      if (Math.max(ay, by, cy, dy) < -40 || Math.min(ay, by, cy, dy) > 240) continue;
+
       ctx.beginPath();
-      ctx.moveTo(a[0], a[1]);
-      ctx.lineTo(b[0], b[1]);
-      ctx.lineTo(c2[0], c2[1]);
-      ctx.lineTo(d[0], d[1]);
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(dx, dy);
       ctx.closePath();
       if (col.kind === 'furnace') {
         ctx.fillStyle = 'rgba(255,132,42,0.4)';
@@ -476,7 +539,6 @@ export class HUD {
         ctx.strokeStyle = 'rgba(196,196,188,0.35)';
       }
       ctx.fill();
-      ctx.lineWidth = 1;
       ctx.stroke();
     }
 
@@ -495,8 +557,9 @@ export class HUD {
     }
     ctx.restore();
 
-    // Bot blips
-    for (const bot of bots) {
+    // Bot blips (cheap translucent halo instead of expensive shadowBlur)
+    for (let i = 0; i < bots.length; i++) {
+      const bot = bots[i];
       if (!bot.alive) continue;
       const dx = bot.pos.x - px;
       const dz = bot.pos.z - pz;
@@ -512,18 +575,20 @@ export class HUD {
       }
       const bx = C + sx;
       const by = C + sy;
+      ctx.globalAlpha = alpha * 0.32;
+      ctx.beginPath();
+      ctx.arc(bx, by, 7.2, 0, Math.PI * 2);
+      ctx.fillStyle = bot.def.color;
+      ctx.fill();
       ctx.globalAlpha = alpha;
       ctx.beginPath();
-      ctx.arc(bx, by, 4.8, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.arc(bx, by, 4.6, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(0,0,0,0.58)';
       ctx.fill();
       ctx.beginPath();
       ctx.arc(bx, by, 3.4, 0, Math.PI * 2);
       ctx.fillStyle = bot.def.color;
-      ctx.shadowColor = bot.def.color;
-      ctx.shadowBlur = 7;
       ctx.fill();
-      ctx.shadowBlur = 0;
       if (bot.spawnShield > 0) {
         ctx.strokeStyle = 'rgba(130,225,255,0.9)';
         ctx.lineWidth = 1.2;
@@ -534,9 +599,13 @@ export class HUD {
       ctx.globalAlpha = 1;
     }
 
-    // Player arrow at the centre
+    // Player arrow at the centre (translucent glow halo instead of shadowBlur)
     ctx.save();
     ctx.translate(C, C);
+    ctx.beginPath();
+    ctx.arc(0, 1, 9.5, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,154,60,0.22)';
+    ctx.fill();
     ctx.beginPath();
     ctx.moveTo(0, -8.5);
     ctx.lineTo(6, 6.5);
@@ -546,19 +615,12 @@ export class HUD {
     ctx.fillStyle = '#ffd08e';
     ctx.strokeStyle = 'rgba(20,12,6,0.9)';
     ctx.lineWidth = 1.4;
-    ctx.shadowColor = 'rgba(255,154,60,0.9)';
-    ctx.shadowBlur = 8;
     ctx.fill();
-    ctx.shadowBlur = 0;
     ctx.stroke();
     ctx.restore();
 
-    // Subtle inner rim shade
-    const rim = ctx.createRadialGradient(C, C, R * 0.68, C, C, R);
-    rim.addColorStop(0, 'rgba(0,0,0,0)');
-    rim.addColorStop(1, 'rgba(0,0,0,0.48)');
-    ctx.fillStyle = rim;
-    ctx.fillRect(0, 0, W, W);
+    // Pre-rendered inner rim shade
+    ctx.drawImage(this._radarRimCanvas, 0, 0);
     ctx.restore();
   }
 }

@@ -79,6 +79,13 @@ export class BotManager {
     this.diff = DIFFICULTY.regular;
     this.bots = [];
     this.spawnCursor = 0;
+    this.vpW = window.innerWidth;
+    this.vpH = window.innerHeight;
+    this._onResize = () => {
+      this.vpW = window.innerWidth;
+      this.vpH = window.innerHeight;
+    };
+    window.addEventListener('resize', this._onResize);
 
     BOT_DEFS.forEach((def, i) => {
       const model = createBotModel(def, i, ctx.textures);
@@ -97,7 +104,8 @@ export class BotManager {
         thinkTimer: rand(0.05, 0.3), reactionTimer: 0, burstLeft: 0, shotTimer: 0, burstCooldown: rand(0.2, 0.9),
         path: [], pathIdx: 0, repathTimer: 0, forceNav: 0, strafeDir: Math.random() < 0.5 ? -1 : 1, strafeTimer: 0,
         walkPhase: rand(0, 6), walkAmp: 0, moveSpeed: 0, lastPos: new THREE.Vector3(),
-        stuckTimer: 0, deathT: 0, deathDir: Math.random() < 0.5 ? -1 : 1, tagHit: 0, flashTimer: 0,
+        stuckTimer: 0, stuckFlipped: false, flinch: 0, tagLosTimer: rand(0, 0.06), tagHasLos: false, lastTagTx: '',
+        deathT: 0, deathDir: Math.random() < 0.5 ? -1 : 1, tagHit: 0, flashTimer: 0,
         recoil: 0, seed: rand(0, 20), patrolPause: 0, stateTime: 0,
       };
       bot.combatant.bot = bot;
@@ -153,6 +161,10 @@ export class BotManager {
       bot.pathIdx = 0;
       bot.forceNav = 0;
       bot.stuckTimer = 0;
+      bot.stuckFlipped = false;
+      bot.flinch = 0;
+      bot.tagLosTimer = 0;
+      bot.lastTagTx = '';
       bot.lastSeenTime = -99;
       bot.model.body.rotation.set(0, 0, 0);
       bot.model.body.position.set(0, 0, 0);
@@ -192,7 +204,7 @@ export class BotManager {
     const g = bot.model.group;
     g.position.copy(bot.pos);
     g.rotation.y = bot.yaw;
-    bot.model.upper.rotation.x = bot.pitch * 0.55 + bot.recoil * 0.04;
+    bot.model.upper.rotation.x = bot.pitch * 0.55 + bot.recoil * 0.04 + bot.flinch * 0.16;
   }
 
   _chooseSpawn(bot) {
@@ -236,6 +248,10 @@ export class BotManager {
     bot.pathIdx = 0;
     bot.deathT = 0;
     bot.stuckTimer = 0;
+    bot.stuckFlipped = false;
+    bot.flinch = 0;
+    bot.tagLosTimer = 0;
+    bot.lastTagTx = '';
     bot.recoil = 0;
     bot.flashTimer = 0;
     bot.thinkTimer = rand(0.12, 0.32);
@@ -254,11 +270,12 @@ export class BotManager {
    * Apply damage from any source. Returns { hit, killed, hp }.
    * attacker is a combatant ({ kind: 'player' }) or { kind: 'bot', bot }.
    */
-  damageBot(bot, amount, attacker = null, { headshot = false } = {}) {
+  damageBot(bot, amount, attacker = null, { headshot = false, hitDir = null } = {}) {
     if (!bot.alive) return { hit: false, killed: false, hp: 0 };
     if (bot.spawnShield > 0) return { hit: false, killed: false, hp: bot.hp, shielded: true };
     bot.hp = Math.max(0, bot.hp - amount);
     bot.tagHit = 0.2;
+    bot.flinch = Math.min(1.2, bot.flinch + (headshot ? 1.0 : 0.55));
     bot.tagFill.style.width = `${Math.max(0, bot.hp)}%`;
     bot.tagEl.classList.toggle('is-low', bot.hp <= 32);
     if (attacker && isAlive(attacker) && attacker !== bot.combatant) {
@@ -278,7 +295,15 @@ export class BotManager {
       bot.alive = false;
       bot.deaths++;
       bot.deathT = 0;
-      bot.deathDir = Math.random() < 0.5 ? -1 : 1;
+      if (hitDir) {
+        const fwdX = -Math.sin(bot.yaw);
+        const fwdZ = -Math.cos(bot.yaw);
+        const dot = fwdX * hitDir.x + fwdZ * hitDir.z;
+        // rotation.x = -deathDir * 1.45: +rotation.x falls backward (+Z), -rotation.x falls forward (-Z)
+        bot.deathDir = dot >= 0 ? 1 : -1;
+      } else {
+        bot.deathDir = Math.random() < 0.5 ? -1 : 1;
+      }
       bot.respawnTimer = rand(2.45, 2.95);
       bot.state = 'dead';
       bot.target = null;
@@ -440,14 +465,14 @@ export class BotManager {
     if (this.ctx.onBotFire) this.ctx.onBotFire(bot, _origin, _dir, diff.damage, target);
   }
 
-  _updateTags() {
+  _updateTags(dt = 0.016) {
     if (!this.tagsEnabled) {
       for (const bot of this.bots) bot.tagEl.classList.remove('is-visible');
       return;
     }
     const cam = this.ctx.camera;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = this.vpW;
+    const h = this.vpH;
     cam.getWorldPosition(_origin);
     for (const bot of this.bots) {
       const el = bot.tagEl;
@@ -466,13 +491,22 @@ export class BotManager {
         el.classList.remove('is-visible');
         continue;
       }
-      if (!hasLineOfSight(_origin, _head, this.colliders)) {
+      bot.tagLosTimer -= dt;
+      if (bot.tagLosTimer <= 0) {
+        bot.tagLosTimer = 0.06;
+        bot.tagHasLos = hasLineOfSight(_origin, _head, this.colliders);
+      }
+      if (!bot.tagHasLos) {
         el.classList.remove('is-visible');
         continue;
       }
       const px = (_proj.x * 0.5 + 0.5) * w;
       const py = (-_proj.y * 0.5 + 0.5) * h;
-      el.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -100%)`;
+      const tx = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -100%)`;
+      if (bot.lastTagTx !== tx) {
+        bot.lastTagTx = tx;
+        el.style.transform = tx;
+      }
       el.classList.add('is-visible');
       el.classList.toggle('is-hit', bot.tagHit > 0);
       el.classList.toggle('is-low', bot.hp <= 32);
@@ -487,6 +521,7 @@ export class BotManager {
 
     for (const bot of this.bots) {
       bot.tagHit = Math.max(0, bot.tagHit - dt);
+      bot.flinch = Math.max(0, bot.flinch - dt * 5.2);
 
       if (!this.active) {
         // Idle breathing in the menu backdrop
@@ -713,13 +748,15 @@ export class BotManager {
       // Stuck detection and recovery
       if (desiredSpeed > 0.7 && actualSpeed < desiredSpeed * 0.32) bot.stuckTimer += dt;
       else bot.stuckTimer = Math.max(0, bot.stuckTimer - dt * 2.2);
-      if (bot.stuckTimer > 0.7) {
+      if (bot.stuckTimer <= 0.1) bot.stuckFlipped = false;
+      if (bot.stuckTimer > 0.65 && !bot.stuckFlipped) {
         bot.strafeDir *= -1;
         bot.strafeTimer = rand(0.7, 1.3);
-        bot.stuckTimer = 0.3;
+        bot.stuckFlipped = true;
       }
-      if (bot.stuckTimer > 1.0) {
+      if (bot.stuckTimer > 1.15) {
         bot.stuckTimer = 0;
+        bot.stuckFlipped = false;
         bot.forceNav = 2.6;
         if (bot.target) {
           getAim(bot.target, _aim);
@@ -746,6 +783,6 @@ export class BotManager {
       this._applyTransform(bot);
     }
 
-    this._updateTags();
+    this._updateTags(dt);
   }
 }

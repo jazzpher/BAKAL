@@ -1,15 +1,29 @@
 import * as THREE from 'three';
+import { collidePointWithWorld } from './physics.js';
 
 /* ---------------------------------------------------------------------------
-   Combat feedback: tracers, muzzle flash, impact sparks, smoke puffs, decals
-   and ejected brass. Everything is pooled so a long firefight stays smooth.
+   Combat feedback: InstancedMesh tracers, decals & world-bouncing brass,
+   muzzle flash + smoke wisps, and impact sparks. Pooled & batched so intense
+   firefights cost only a handful of draw calls.
    --------------------------------------------------------------------------- */
 
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
+const _scale = new THREE.Vector3();
+const _pos = new THREE.Vector3();
 const _q = new THREE.Quaternion();
+const _qRoll = new THREE.Quaternion();
+const _euler = new THREE.Euler();
 const _up = new THREE.Vector3(0, 1, 0);
+const _fwd = new THREE.Vector3(0, 0, 1);
 const _m = new THREE.Matrix4();
+const _zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+const _col = new THREE.Color();
+const _bounceOut = { bounced: false, surface: 'concrete' };
+
+const TRACER_CAP = 28;
+const DECAL_CAP_PER_MAT = 24;
+const CASING_CAP = 28;
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 
@@ -17,6 +31,7 @@ class ParticlePool {
   constructor(scene, texture, { capacity = 300, size = 0.09, blending = THREE.AdditiveBlending, depthWrite = false } = {}) {
     this.capacity = capacity;
     this.cursor = 0;
+    this.activeCount = 0;
     this.pos = new Float32Array(capacity * 3);
     this.col = new Float32Array(capacity * 3);
     this.vel = new Float32Array(capacity * 3);
@@ -51,6 +66,7 @@ class ParticlePool {
   spawn(x, y, z, vx, vy, vz, life, r, g, b, gravity = 9, drag = 1.2) {
     const i = this.cursor;
     this.cursor = (this.cursor + 1) % this.capacity;
+    if (!this.alive[i]) this.activeCount++;
     this.pos[i * 3] = x;
     this.pos[i * 3 + 1] = y;
     this.pos[i * 3 + 2] = z;
@@ -68,6 +84,7 @@ class ParticlePool {
   }
 
   update(dt) {
+    if (this.activeCount === 0) return;
     let dirty = false;
     for (let i = 0; i < this.capacity; i++) {
       if (!this.alive[i]) continue;
@@ -75,6 +92,7 @@ class ParticlePool {
       this.life[i] -= dt;
       if (this.life[i] <= 0) {
         this.alive[i] = 0;
+        this.activeCount = Math.max(0, this.activeCount - 1);
         this.col[i * 3] = 0;
         this.col[i * 3 + 1] = 0;
         this.col[i * 3 + 2] = 0;
@@ -108,6 +126,7 @@ class ParticlePool {
   clear() {
     this.alive.fill(0);
     this.col.fill(0);
+    this.activeCount = 0;
     this.geo.attributes.position.needsUpdate = true;
     this.geo.attributes.color.needsUpdate = true;
   }
@@ -119,26 +138,31 @@ export class Effects {
     this.textures = textures;
     this.time = 0;
 
-    /* ----------------------------- Tracers ----------------------------- */
-    this.tracerPool = [];
+    /* ----------------------------- Instanced Tracers (1 draw call) ----------------------------- */
     const tracerGeo = new THREE.CylinderGeometry(0.0065, 0.0065, 1, 5, 1, true);
-    for (let i = 0; i < 28; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(2.4, 1.55, 0.72),
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-        fog: false,
-      });
-      const mesh = new THREE.Mesh(tracerGeo, mat);
-      mesh.visible = false;
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 6;
-      scene.add(mesh);
-      this.tracerPool.push({ mesh, mat, active: false, from: new THREE.Vector3(), to: new THREE.Vector3(), t: 0, dur: 0.1, len: 4 });
+    const tracerMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 1,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+      fog: false,
+    });
+    this.tracerMesh = new THREE.InstancedMesh(tracerGeo, tracerMat, TRACER_CAP);
+    this.tracerMesh.frustumCulled = false;
+    this.tracerMesh.renderOrder = 6;
+    this.tracerMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.tracerPool = [];
+    _col.setRGB(0, 0, 0);
+    for (let i = 0; i < TRACER_CAP; i++) {
+      this.tracerMesh.setMatrixAt(i, _zeroMat);
+      this.tracerMesh.setColorAt(i, _col);
+      this.tracerPool.push({ active: false, from: new THREE.Vector3(), to: new THREE.Vector3(), t: 0, dur: 0.1, len: 4 });
     }
+    this.tracerMesh.instanceMatrix.needsUpdate = true;
+    if (this.tracerMesh.instanceColor) this.tracerMesh.instanceColor.needsUpdate = true;
+    scene.add(this.tracerMesh);
     this.tracerCursor = 0;
 
     /* ----------------------------- Muzzle flash ----------------------------- */
@@ -181,35 +205,57 @@ export class Effects {
     this.sparks = new ParticlePool(scene, textures.spark, { capacity: 420, size: 0.085, blending: THREE.AdditiveBlending });
     this.smoke = new ParticlePool(scene, textures.smoke, { capacity: 180, size: 0.52, blending: THREE.AdditiveBlending });
 
-    /* ----------------------------- Decals ----------------------------- */
-    this.decalMats = {
-      metal: new THREE.MeshBasicMaterial({ map: textures.decalMetal, transparent: true, opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, toneMapped: false }),
-      concrete: new THREE.MeshBasicMaterial({ map: textures.decalConcrete, transparent: true, opacity: 0.88, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, toneMapped: false }),
-      wood: new THREE.MeshBasicMaterial({ map: textures.decalWood, transparent: true, opacity: 0.88, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, toneMapped: false }),
-    };
-    this.decals = [];
+    /* ----------------------------- Instanced Decals (3 draw calls) ----------------------------- */
     const decalGeo = new THREE.PlaneGeometry(1, 1);
-    for (let i = 0; i < 56; i++) {
-      const mesh = new THREE.Mesh(decalGeo, this.decalMats.metal);
-      mesh.visible = false;
-      mesh.renderOrder = 2;
-      scene.add(mesh);
-      this.decals.push(mesh);
-    }
-    this.decalCursor = 0;
+    const makeDecalBatch = (map, opacity) => {
+      const mat = new THREE.MeshBasicMaterial({
+        map,
+        transparent: true,
+        opacity,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+        toneMapped: false,
+      });
+      const im = new THREE.InstancedMesh(decalGeo, mat, DECAL_CAP_PER_MAT);
+      im.frustumCulled = false;
+      im.renderOrder = 2;
+      for (let i = 0; i < DECAL_CAP_PER_MAT; i++) im.setMatrixAt(i, _zeroMat);
+      im.instanceMatrix.needsUpdate = true;
+      scene.add(im);
+      return { mesh: im, cursor: 0 };
+    };
+    this.decalBatches = {
+      metal: makeDecalBatch(textures.decalMetal, 0.92),
+      concrete: makeDecalBatch(textures.decalConcrete, 0.88),
+      wood: makeDecalBatch(textures.decalWood, 0.88),
+    };
 
-    /* ----------------------------- Shell casings ----------------------------- */
-    this.casings = [];
+    /* ----------------------------- Instanced Shell Casings (1 draw call) ----------------------------- */
     const casingGeo = new THREE.CylinderGeometry(0.0065, 0.006, 0.026, 8);
     casingGeo.rotateX(Math.PI / 2);
     const casingMat = new THREE.MeshStandardMaterial({ color: 0xc99a46, metalness: 0.92, roughness: 0.28, envMapIntensity: 1.6 });
-    for (let i = 0; i < 28; i++) {
-      const mesh = new THREE.Mesh(casingGeo, casingMat);
-      mesh.visible = false;
-      mesh.castShadow = false;
-      scene.add(mesh);
-      this.casings.push({ mesh, active: false, vel: new THREE.Vector3(), rot: new THREE.Vector3(), life: 0, bounces: 0 });
+    this.casingMesh = new THREE.InstancedMesh(casingGeo, casingMat, CASING_CAP);
+    this.casingMesh.frustumCulled = false;
+    this.casingMesh.castShadow = false;
+    this.casingMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.casings = [];
+    for (let i = 0; i < CASING_CAP; i++) {
+      this.casingMesh.setMatrixAt(i, _zeroMat);
+      this.casings.push({
+        active: false,
+        resting: false,
+        life: 0,
+        bounces: 0,
+        pos: new THREE.Vector3(),
+        euler: new THREE.Euler(),
+        vel: new THREE.Vector3(),
+        rot: new THREE.Vector3(),
+      });
     }
+    this.casingMesh.instanceMatrix.needsUpdate = true;
+    scene.add(this.casingMesh);
     this.casingCursor = 0;
   }
 
@@ -230,20 +276,39 @@ export class Effects {
     this.flashGroup.rotation.z = Math.random() * Math.PI * 2;
   }
 
+  /** Subtle warm gunsmoke wisps rising from the barrel muzzle. */
+  muzzleSmoke(pos, dir) {
+    const count = Math.random() < 0.5 ? 2 : 1;
+    for (let i = 0; i < count; i++) {
+      this.smoke.spawn(
+        pos.x + dir.x * 0.06,
+        pos.y + dir.y * 0.06,
+        pos.z + dir.z * 0.06,
+        dir.x * rnd(0.8, 1.8) + rnd(-0.22, 0.22),
+        dir.y * rnd(0.4, 1.0) + rnd(0.35, 0.75),
+        dir.z * rnd(0.8, 1.8) + rnd(-0.22, 0.22),
+        rnd(0.32, 0.62),
+        0.18, 0.16, 0.14,
+        -0.55, 2.2
+      );
+    }
+  }
+
   tracer(from, to) {
     const dist = from.distanceTo(to);
     if (dist < 1.2) return;
-    const t = this.tracerPool[this.tracerCursor];
-    this.tracerCursor = (this.tracerCursor + 1) % this.tracerPool.length;
+    const idx = this.tracerCursor;
+    this.tracerCursor = (this.tracerCursor + 1) % TRACER_CAP;
+    const t = this.tracerPool[idx];
     t.active = true;
     t.from.copy(from);
     t.to.copy(to);
     t.t = 0;
     t.len = Math.min(dist * 0.42, 7.5);
     t.dur = Math.max(0.035, Math.min(0.15, dist / 260));
-    t.mesh.visible = true;
-    t.mesh.position.copy(from);
-    t.mat.opacity = 0.95;
+    _col.setRGB(2.4, 1.55, 0.72);
+    this.tracerMesh.setColorAt(idx, _col);
+    if (this.tracerMesh.instanceColor) this.tracerMesh.instanceColor.needsUpdate = true;
   }
 
   /** Spawn sparks, a puff and a scorch decal where a round lands. */
@@ -254,16 +319,19 @@ export class Effects {
     const isMetal = surface === 'metal';
     const isWood = surface === 'wood';
 
-    // Scorch mark
-    const d = this.decals[this.decalCursor];
-    this.decalCursor = (this.decalCursor + 1) % this.decals.length;
-    d.material = this.decalMats[isMetal ? 'metal' : isWood ? 'wood' : 'concrete'];
-    d.position.set(point.x + nx * 0.012, point.y + ny * 0.012, point.z + nz * 0.012);
-    d.lookAt(point.x + nx, point.y + ny, point.z + nz);
-    d.rotateZ(Math.random() * Math.PI * 2);
+    // Instanced scorch decal
+    const batch = this.decalBatches[isMetal ? 'metal' : isWood ? 'wood' : 'concrete'];
+    const idx = batch.cursor;
+    batch.cursor = (batch.cursor + 1) % DECAL_CAP_PER_MAT;
+    _pos.set(point.x + nx * 0.012, point.y + ny * 0.012, point.z + nz * 0.012);
+    _q.setFromUnitVectors(_fwd, normal);
+    _qRoll.setFromAxisAngle(_fwd, Math.random() * Math.PI * 2);
+    _q.multiply(_qRoll);
     const ds = rnd(0.16, 0.26) * (isMetal ? 0.8 : 1);
-    d.scale.set(ds, ds, 1);
-    d.visible = true;
+    _scale.set(ds, ds, 1);
+    _m.compose(_pos, _q, _scale);
+    batch.mesh.setMatrixAt(idx, _m);
+    batch.mesh.instanceMatrix.needsUpdate = true;
 
     // Hot sparks
     const sparkCount = isMetal ? 15 : isWood ? 7 : 8;
@@ -309,27 +377,33 @@ export class Effects {
     }
   }
 
-  ejectShell(position, cameraQuat) {
-    const c = this.casings[this.casingCursor];
-    this.casingCursor = (this.casingCursor + 1) % this.casings.length;
+  ejectShell(position, cameraQuat, inheritVel = null) {
+    const idx = this.casingCursor;
+    this.casingCursor = (this.casingCursor + 1) % CASING_CAP;
+    const c = this.casings[idx];
     c.active = true;
+    c.resting = false;
     c.life = 4.5;
     c.bounces = 0;
-    c.mesh.visible = true;
-    c.mesh.position.copy(position);
-    c.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-    // Throw brass up and to the right relative to the camera
+    c.pos.copy(position);
+    c.euler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    // Throw brass up and to the right relative to the camera + inherit player momentum
     _v1.set(1, 0.5, 0).applyQuaternion(cameraQuat);
     _v2.set(0, 0.2, -0.35).applyQuaternion(cameraQuat);
     c.vel.set(
-      _v1.x * rnd(1.8, 2.8) + _v2.x * rnd(0.3, 1.0),
-      rnd(1.8, 2.9),
-      _v1.z * rnd(1.8, 2.8) + _v2.z * rnd(0.3, 1.0)
+      _v1.x * rnd(1.8, 2.8) + _v2.x * rnd(0.3, 1.0) + (inheritVel ? inheritVel.x * 0.65 : 0),
+      rnd(1.8, 2.9) + (inheritVel ? Math.max(-1, inheritVel.y * 0.35) : 0),
+      _v1.z * rnd(1.8, 2.8) + _v2.z * rnd(0.3, 1.0) + (inheritVel ? inheritVel.z * 0.65 : 0)
     );
     c.rot.set(rnd(-18, 18), rnd(-14, 14), rnd(-18, 18));
+    _q.setFromEuler(c.euler);
+    _scale.set(1, 1, 1);
+    _m.compose(c.pos, _q, _scale);
+    this.casingMesh.setMatrixAt(idx, _m);
+    this.casingMesh.instanceMatrix.needsUpdate = true;
   }
 
-  update(dt) {
+  update(dt, colliders = null, onShellBounce = null) {
     this.time += dt;
 
     // Muzzle flash
@@ -344,13 +418,21 @@ export class Effects {
       }
     }
 
-    // Tracers
-    for (const t of this.tracerPool) {
+    // Instanced tracers
+    let tracerMatDirty = false;
+    let tracerColDirty = false;
+    _scale.set(1, 1, 1);
+    for (let i = 0; i < TRACER_CAP; i++) {
+      const t = this.tracerPool[i];
       if (!t.active) continue;
       t.t += dt / t.dur;
       if (t.t >= 1) {
         t.active = false;
-        t.mesh.visible = false;
+        this.tracerMesh.setMatrixAt(i, _zeroMat);
+        _col.setRGB(0, 0, 0);
+        this.tracerMesh.setColorAt(i, _col);
+        tracerMatDirty = true;
+        tracerColDirty = true;
         continue;
       }
       _v1.subVectors(t.to, t.from);
@@ -362,56 +444,96 @@ export class Effects {
       const segStart = Math.min(tail, dist);
       const segEnd = Math.min(head, dist);
       const segLen = Math.max(0.001, segEnd - segStart);
-      t.mesh.position.copy(t.from).addScaledVector(_v1, (segStart + segEnd) * 0.5);
+      _pos.copy(t.from).addScaledVector(_v1, (segStart + segEnd) * 0.5);
       _q.setFromUnitVectors(_up, _v1);
-      t.mesh.quaternion.copy(_q);
-      t.mesh.scale.set(1, segLen, 1);
-      t.mat.opacity = 0.92 * (1 - t.t * t.t) * a;
+      _scale.set(1, segLen, 1);
+      _m.compose(_pos, _q, _scale);
+      this.tracerMesh.setMatrixAt(i, _m);
+      const fade = 0.95 * (1 - t.t * t.t) * a;
+      _col.setRGB(2.4 * fade, 1.55 * fade, 0.72 * fade);
+      this.tracerMesh.setColorAt(i, _col);
+      tracerMatDirty = true;
+      tracerColDirty = true;
     }
+    if (tracerMatDirty) this.tracerMesh.instanceMatrix.needsUpdate = true;
+    if (tracerColDirty && this.tracerMesh.instanceColor) this.tracerMesh.instanceColor.needsUpdate = true;
 
     this.sparks.update(dt);
     this.smoke.update(dt);
 
-    // Casings
-    for (const c of this.casings) {
+    // Instanced world-colliding shell casings
+    let casingsDirty = false;
+    _scale.set(1, 1, 1);
+    for (let i = 0; i < CASING_CAP; i++) {
+      const c = this.casings[i];
       if (!c.active) continue;
       c.life -= dt;
       if (c.life <= 0) {
         c.active = false;
-        c.mesh.visible = false;
+        c.resting = false;
+        this.casingMesh.setMatrixAt(i, _zeroMat);
+        casingsDirty = true;
         continue;
       }
+      if (c.resting) continue;
+
+      const prevX = c.pos.x;
+      const prevY = c.pos.y;
+      const prevZ = c.pos.z;
+      const preSpeed = c.vel.length();
+
       c.vel.y -= 9.8 * dt;
-      c.mesh.position.addScaledVector(c.vel, dt);
-      c.mesh.rotation.x += c.rot.x * dt;
-      c.mesh.rotation.y += c.rot.y * dt;
-      c.mesh.rotation.z += c.rot.z * dt;
-      if (c.mesh.position.y < 0.02) {
-        c.mesh.position.y = 0.02;
-        if (c.bounces < 2 && Math.abs(c.vel.y) > 0.5) {
-          c.vel.y *= -0.34;
-          c.vel.x *= 0.6;
-          c.vel.z *= 0.6;
-          c.rot.multiplyScalar(0.55);
+      c.pos.addScaledVector(c.vel, dt);
+      c.euler.x += c.rot.x * dt;
+      c.euler.y += c.rot.y * dt;
+      c.euler.z += c.rot.z * dt;
+
+      const hit = collidePointWithWorld(prevX, prevY, prevZ, c.pos, c.vel, colliders, 0.36, 0.6, _bounceOut);
+      if (hit.bounced) {
+        if (c.bounces < 2 && preSpeed > 0.55) {
           c.bounces++;
+          c.rot.multiplyScalar(0.55);
+          if (onShellBounce) onShellBounce(hit.surface, preSpeed);
         } else {
           c.vel.set(0, 0, 0);
           c.rot.set(0, 0, 0);
+          c.euler.x = 0;
+          c.resting = true;
         }
       }
+
+      _q.setFromEuler(c.euler);
+      _m.compose(c.pos, _q, _scale);
+      this.casingMesh.setMatrixAt(i, _m);
+      casingsDirty = true;
     }
+    if (casingsDirty) this.casingMesh.instanceMatrix.needsUpdate = true;
   }
 
   clear() {
-    for (const t of this.tracerPool) {
-      t.active = false;
-      t.mesh.visible = false;
+    _col.setRGB(0, 0, 0);
+    for (let i = 0; i < TRACER_CAP; i++) {
+      this.tracerPool[i].active = false;
+      this.tracerMesh.setMatrixAt(i, _zeroMat);
+      this.tracerMesh.setColorAt(i, _col);
     }
-    for (const d of this.decals) d.visible = false;
-    for (const c of this.casings) {
-      c.active = false;
-      c.mesh.visible = false;
+    this.tracerMesh.instanceMatrix.needsUpdate = true;
+    if (this.tracerMesh.instanceColor) this.tracerMesh.instanceColor.needsUpdate = true;
+
+    for (const key of Object.keys(this.decalBatches)) {
+      const batch = this.decalBatches[key];
+      batch.cursor = 0;
+      for (let i = 0; i < DECAL_CAP_PER_MAT; i++) batch.mesh.setMatrixAt(i, _zeroMat);
+      batch.mesh.instanceMatrix.needsUpdate = true;
     }
+
+    for (let i = 0; i < CASING_CAP; i++) {
+      this.casings[i].active = false;
+      this.casings[i].resting = false;
+      this.casingMesh.setMatrixAt(i, _zeroMat);
+    }
+    this.casingMesh.instanceMatrix.needsUpdate = true;
+
     this.sparks.clear();
     this.smoke.clear();
     this.flashLife = 0;

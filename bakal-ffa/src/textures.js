@@ -279,39 +279,153 @@ function makeWeatheredMetal(rng, base, dark, light, rust, seedShift = 0) {
 }
 
 function makeBrushedSteel(rng) {
-  const s = 384;
+  const s = 512;
   const c = makeCanvas(s, s);
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#8b8f93';
+  // Richer blued/parkerized stamped-steel base
+  ctx.fillStyle = '#737982';
   ctx.fillRect(0, 0, s, s);
 
-  // Long brushed scratches
-  for (let i = 0; i < 1300; i++) {
+  // Subtle oil patina and mill-scale blotches
+  drawBlotches(ctx, s, s, rng, 20, ['20,24,30', '165,174,186', '54,48,44', '34,42,52'], 22, 96, 0.14);
+
+  // Fine directional stamped/machined grain
+  for (let i = 0; i < 1850; i++) {
     const x = rng() * s;
     const y = rng() * s;
-    const len = 12 + rng() * 150;
-    ctx.strokeStyle = rng() > 0.45 ? `rgba(222,224,224,${0.025 + rng() * 0.07})` : `rgba(32,35,38,${0.03 + rng() * 0.09})`;
-    ctx.lineWidth = 0.5 + rng() * 1.4;
+    const len = 14 + rng() * 190;
+    ctx.strokeStyle = rng() > 0.44 ? `rgba(218,224,232,${0.03 + rng() * 0.075})` : `rgba(18,21,26,${0.04 + rng() * 0.1})`;
+    ctx.lineWidth = 0.5 + rng() * 1.2;
     ctx.beginPath();
     ctx.moveTo(x, y);
-    ctx.lineTo(x + len, y + (rng() - 0.5) * 5);
+    ctx.lineTo(x + len, y + (rng() - 0.5) * 4);
     ctx.stroke();
   }
-  drawBlotches(ctx, s, s, rng, 14, ['24,25,27', '210,212,213', '71,61,51'], 20, 85, 0.11);
-  // Edge wear and bright scratches
-  for (let i = 0; i < 30; i++) {
+
+  // Crisp worn-silver edge scratches and handling marks
+  for (let i = 0; i < 48; i++) {
     const x = rng() * s;
     const y = rng() * s;
-    const len = 10 + rng() * 70;
-    const ang = rng() * Math.PI;
-    ctx.strokeStyle = `rgba(228,225,214,${0.15 + rng() * 0.3})`;
-    ctx.lineWidth = 0.7 + rng() * 0.8;
+    const len = 10 + rng() * 82;
+    const ang = (rng() - 0.5) * 1.2;
+    ctx.strokeStyle = `rgba(232,236,240,${0.16 + rng() * 0.34})`;
+    ctx.lineWidth = 0.6 + rng() * 0.9;
     ctx.beginPath();
     ctx.moveTo(x, y);
     ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
     ctx.stroke();
   }
-  addNoise(ctx, s, s, rng, 11, true);
+  addNoise(ctx, s, s, rng, 12, true);
+  return c;
+}
+
+function makeLaminatedWood(rng, size = 512) {
+  const c = makeCanvas(size, size);
+  const ctx = c.getContext('2d');
+  // Warm chestnut/amber-reddish Russian AKM laminated birch base
+  ctx.fillStyle = '#7b3c1d';
+  ctx.fillRect(0, 0, size, size);
+
+  // Alternating fine horizontal ply veneer layers and dark glue seams
+  let y = 0;
+  let layer = 0;
+  while (y < size) {
+    const h = 5 + rng() * 12;
+    if (layer % 2 === 0) {
+      ctx.fillStyle = `rgba(188,111,56,${0.26 + rng() * 0.24})`; // warm honey ply
+    } else {
+      ctx.fillStyle = `rgba(92,38,17,${0.22 + rng() * 0.24})`; // darker chestnut ply
+    }
+    ctx.fillRect(0, y, size, h);
+    // Thin dark glue seam between plies
+    ctx.fillStyle = `rgba(56,22,10,${0.55 + rng() * 0.35})`;
+    ctx.fillRect(0, y + h - 1.2, size, 1.3 + rng() * 0.7);
+    y += h;
+    layer++;
+  }
+
+  // Wavy wood grain & laminated scarf bands cutting slightly across plies
+  for (let i = 0; i < 150; i++) {
+    const y0 = rng() * size;
+    const amp = 1.5 + rng() * 9.5;
+    const freq = 0.005 + rng() * 0.016;
+    const phase = rng() * Math.PI * 2;
+    const isLight = rng() > 0.62;
+    ctx.strokeStyle = isLight ? '#d28647' : '#321207';
+    ctx.globalAlpha = isLight ? 0.14 + rng() * 0.22 : 0.18 + rng() * 0.36;
+    ctx.lineWidth = 0.6 + rng() * 2.0;
+    ctx.beginPath();
+    for (let x = -10; x <= size + 10; x += 8) {
+      const yy = y0 + Math.sin(x * freq + phase) * amp + Math.sin(x * freq * 2.2 + phase) * amp * 0.3;
+      if (x === -10) ctx.moveTo(x, yy);
+      else ctx.lineTo(x, yy);
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // Fine wood pores
+  for (let i = 0; i < 900; i++) {
+    ctx.fillStyle = `rgba(38,14,6,${0.16 + rng() * 0.28})`;
+    ctx.fillRect(rng() * size, rng() * size, 1.5 + rng() * 7, 0.7 + rng() * 1.1);
+  }
+
+  // Subtle oil-rubbed hand sheen and lacquer wear
+  drawBlotches(ctx, size, size, rng, 18, ['218,145,78', '42,16,8', '145,72,30'], 24, 90, 0.11);
+  for (let i = 0; i < 24; i++) {
+    const x = rng() * size;
+    const sy = rng() * size;
+    const len = 8 + rng() * 44;
+    ctx.strokeStyle = `rgba(218,158,98,${0.09 + rng() * 0.16})`;
+    ctx.lineWidth = 0.6 + rng() * 0.8;
+    ctx.beginPath();
+    ctx.moveTo(x, sy);
+    ctx.lineTo(x + len, sy + (rng() - 0.5) * 14);
+    ctx.stroke();
+  }
+  addNoise(ctx, size, size, rng, 8, true);
+  return c;
+}
+
+function makeCheckeredGrip(rng, size = 256) {
+  const c = makeCanvas(size, size);
+  const ctx = c.getContext('2d');
+  // Classic AKM reddish-brown Bakelite / polymer base
+  ctx.fillStyle = '#4e2015';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle Bakelite swirl marbling
+  drawBlotches(ctx, size, size, rng, 28, ['110,42,24', '46,14,9', '132,62,32'], 10, 48, 0.22);
+
+  // Crisp diagonal diamond checkering grooves
+  const step = 10;
+  ctx.lineWidth = 2.0;
+  for (let d = -size; d <= size * 2; d += step) {
+    // Dark cut groove
+    ctx.strokeStyle = 'rgba(18,6,4,0.82)';
+    ctx.beginPath();
+    ctx.moveTo(d, 0);
+    ctx.lineTo(d + size, size);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(d, size);
+    ctx.lineTo(d + size, 0);
+    ctx.stroke();
+
+    // Raised diamond facet highlight along the adjacent ridge
+    ctx.strokeStyle = 'rgba(162,82,56,0.34)';
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.moveTo(d + step * 0.5, 0);
+    ctx.lineTo(d + size + step * 0.5, size);
+    ctx.stroke();
+    ctx.lineWidth = 2.0;
+  }
+
+  // Handling wear slightly smoothing high spots
+  drawBlotches(ctx, size, size, rng, 10, ['128,58,38', '32,10,6'], 16, 44, 0.14);
+  addNoise(ctx, size, size, rng, 9, true);
   return c;
 }
 
@@ -675,8 +789,8 @@ function makeDecal(type) {
 
 /* ----------------------------- Public API ----------------------------- */
 
-export function createTextures(renderer) {
-  const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+export function createTextures(renderer, { integrated = false } = {}) {
+  const aniso = Math.min(integrated ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
   const rng = mulberry32(1337);
 
   const floorCanvas = makeConcreteFloor(rng);
@@ -684,13 +798,8 @@ export function createTextures(renderer) {
   const steelCanvas = makeBrushedSteel(rng);
   const hazardCanvas = makeHazard(rng);
   const woodCanvas = makeWood(rng, { size: 512, base: '#603b22', dark: '#2f1b0f', light: '#94683f', grainCount: 86 });
-  const rifleWoodCanvas = makeWood(mulberry32(4711), {
-    size: 512,
-    base: '#45281b',
-    dark: '#1c0d08',
-    light: '#74503b',
-    grainCount: 126,
-  });
+  const rifleWoodCanvas = makeLaminatedWood(mulberry32(4711), 512);
+  const rifleGripCanvas = makeCheckeredGrip(mulberry32(76239), 256);
 
   const containerDefs = {
     teal: ['#22514c', '#143936', '#4f8278', '#9a5634'],
@@ -707,6 +816,7 @@ export function createTextures(renderer) {
     hazard: toTexture(hazardCanvas, { repeat: [1, 1], anisotropy: aniso }),
     wood: toTexture(woodCanvas, { repeat: [1, 1], anisotropy: aniso }),
     rifleWood: toTexture(rifleWoodCanvas, { repeat: [1, 1], anisotropy: aniso }),
+    rifleGrip: toTexture(rifleGripCanvas, { repeat: [2, 2], anisotropy: aniso }),
     steel: toTexture(steelCanvas, { repeat: [1, 1], anisotropy: aniso }),
     wall: toTexture(makeWeatheredMetal(mulberry32(810), '#38444d', '#1b2329', '#6a7c86', '#885234'), { repeat: [1, 1], anisotropy: aniso }),
     containers: {},

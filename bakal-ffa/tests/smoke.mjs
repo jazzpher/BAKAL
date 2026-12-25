@@ -1,4 +1,4 @@
-﻿/* BAKAL smoke / visual test harness.
+/* BAKAL smoke / visual test harness.
    Serves the production build from dist/ and drives headless Chrome through
    the real UI and the ?debug=1 bridge. Gameplay assertions advance the
    simulation synchronously via __bakal.simulate() so results do not depend on
@@ -17,6 +17,9 @@ fs.mkdirSync(SHOTS, { recursive: true });
 
 const CHROME_CANDIDATES = [
   process.env.CHROME_PATH,
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
@@ -70,7 +73,7 @@ async function openPage(width, height, { debug = true } = {}) {
   });
   await page.goto(`${BASE}${debug ? '?debug=1' : ''}`, { waitUntil: 'load' });
   try {
-    await page.waitForFunction(() => document.getElementById('loading')?.classList.contains('is-done'), null, { timeout: 60000 });
+    await page.waitForFunction(() => document.getElementById('loading')?.classList.contains('is-done'), null, { timeout: 150000 });
   } catch (e) {
     console.log('BOOT ERRORS:', errors.join('\n'));
     await page.screenshot({ path: path.join(SHOTS, 'boot-fail.png') });

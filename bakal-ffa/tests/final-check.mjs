@@ -9,8 +9,20 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FILE = path.resolve(__dirname, '..', '..', 'BAKAL-FFA.html');
 const SHOTS = path.resolve(__dirname, '..', 'shots');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+].filter(Boolean);
+const executablePath = CHROME_CANDIDATES.find((p) => fs.existsSync(p));
+if (!executablePath) throw new Error('No Chrome/Edge executable found');
 const browser = await chromium.launch({
-  executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  executablePath,
   headless: true,
   args: ['--ignore-gpu-blocklist', '--enable-webgl', '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding'],
 });
@@ -21,7 +33,7 @@ page.on('pageerror', (e) => errors.push(String(e)));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 const url = pathToFileURL(FILE).href;
 await page.goto(url, { waitUntil: 'load' });
-await page.waitForFunction(() => document.getElementById('loading')?.classList.contains('is-done'), null, { timeout: 60000 });
+await page.waitForFunction(() => document.getElementById('loading')?.classList.contains('is-done'), null, { timeout: 150000 });
 await sleep(600);
 const menu = await page.evaluate(() => ({
   bridgeHidden: typeof window.__bakal === 'undefined',

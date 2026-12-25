@@ -4,6 +4,84 @@ export const ARENA_HALF = 30.4;
 export const PLAYER_RADIUS = 0.38;
 export const BOT_RADIUS = 0.4;
 
+const GRID_MIN = -34;
+const GRID_MAX = 34;
+const CELL_SIZE = 4;
+const GRID_N = Math.ceil((GRID_MAX - GRID_MIN) / CELL_SIZE); // 17x17 buckets
+
+function cellCoord(v) {
+  const c = Math.floor((v - GRID_MIN) / CELL_SIZE);
+  return c < 0 ? 0 : c >= GRID_N ? GRID_N - 1 : c;
+}
+
+/**
+ * Build a uniform 2D spatial grid over [-34, 34] (4 m cells, 17x17 buckets).
+ * Uses a monotonic stamp array to deduplicate multi-cell colliders with zero allocations.
+ */
+export function createColliderIndex(colliders) {
+  const buckets = new Array(GRID_N * GRID_N);
+  for (let i = 0; i < buckets.length; i++) buckets[i] = [];
+
+  for (let i = 0; i < colliders.length; i++) {
+    const c = colliders[i];
+    const minCX = cellCoord(c.minX);
+    const maxCX = cellCoord(c.maxX);
+    const minCZ = cellCoord(c.minZ);
+    const maxCZ = cellCoord(c.maxZ);
+    for (let cz = minCZ; cz <= maxCZ; cz++) {
+      const row = cz * GRID_N;
+      for (let cx = minCX; cx <= maxCX; cx++) {
+        buckets[row + cx].push(i);
+      }
+    }
+  }
+
+  return {
+    buckets,
+    stamp: new Uint32Array(colliders.length),
+    run: 0,
+    size: colliders.length,
+  };
+}
+
+function nextStamp(index) {
+  if (index.run >= 0xfffffffe) {
+    index.stamp.fill(0);
+    index.run = 1;
+  } else {
+    index.run++;
+  }
+  return index.run;
+}
+
+function forEachCandidate(colliders, minX, minZ, maxX, maxZ, visitor) {
+  const index = colliders._index;
+  if (!index || index.size !== colliders.length) {
+    for (let i = 0; i < colliders.length; i++) visitor(colliders[i]);
+    return;
+  }
+  const minCX = cellCoord(minX);
+  const maxCX = cellCoord(maxX);
+  const minCZ = cellCoord(minZ);
+  const maxCZ = cellCoord(maxZ);
+  const mark = nextStamp(index);
+  const stamp = index.stamp;
+  const buckets = index.buckets;
+
+  for (let cz = minCZ; cz <= maxCZ; cz++) {
+    const row = cz * GRID_N;
+    for (let cx = minCX; cx <= maxCX; cx++) {
+      const bucket = buckets[row + cx];
+      for (let k = 0; k < bucket.length; k++) {
+        const ci = bucket[k];
+        if (stamp[ci] === mark) continue;
+        stamp[ci] = mark;
+        visitor(colliders[ci]);
+      }
+    }
+  }
+}
+
 /**
  * Ray against an axis-aligned box. Returns entry distance and face normal,
  * or null when there is no hit within maxDist.
@@ -92,9 +170,9 @@ export function rayAABB(ox, oy, oz, dx, dy, dz, b, maxDist = Infinity) {
 
 /**
  * Full hitscan world test including the floor. Direction must be normalized.
- * Returns a fresh hit record with point and normal vectors.
+ * When `out` is supplied, it is populated in-place to avoid heap allocations.
  */
-export function raycastWorld(origin, dir, colliders, maxDist = 140) {
+export function raycastWorld(origin, dir, colliders, maxDist = 140, out = null) {
   let bestDist = maxDist;
   let bestNx = 0;
   let bestNy = 1;
@@ -120,7 +198,6 @@ export function raycastWorld(origin, dir, colliders, maxDist = 140) {
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
     if (c.bulletIgnore) continue;
-    // Cheap reject: if ray origin is far outside slab on all axes, skip? rayAABB is cheap enough.
     const hit = rayAABB(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, c, bestDist);
     if (hit && hit.distance < bestDist) {
       bestDist = hit.distance;
@@ -133,9 +210,21 @@ export function raycastWorld(origin, dir, colliders, maxDist = 140) {
     }
   }
 
+  const isHit = bestDist < maxDist - 1e-5;
+  if (out) {
+    out.distance = bestDist;
+    out.hit = isHit;
+    out.point.set(origin.x + dir.x * bestDist, origin.y + dir.y * bestDist, origin.z + dir.z * bestDist);
+    out.normal.set(bestNx, bestNy, bestNz);
+    out.surface = bestSurface;
+    out.collider = bestCollider;
+    out.kind = bestKind;
+    return out;
+  }
+
   return {
     distance: bestDist,
-    hit: bestDist < maxDist - 1e-5,
+    hit: isHit,
     point: new THREE.Vector3(origin.x + dir.x * bestDist, origin.y + dir.y * bestDist, origin.z + dir.z * bestDist),
     normal: new THREE.Vector3(bestNx, bestNy, bestNz),
     surface: bestSurface,
@@ -178,64 +267,325 @@ export function circleIntersectsBox(x, z, r, b) {
 
 export function isCircleFree(x, z, r, colliders, limit = 30.05) {
   if (Math.abs(x) > limit || Math.abs(z) > limit) return false;
-  for (let i = 0; i < colliders.length; i++) {
-    const c = colliders[i];
-    if (c.maxY <= 0.25) continue;
-    if (circleIntersectsBox(x, z, r, c)) return false;
-  }
-  return true;
+  let free = true;
+  forEachCandidate(colliders, x - r, z - r, x + r, z + r, (c) => {
+    if (!free || c.maxY <= 0.25) return;
+    if (circleIntersectsBox(x, z, r, c)) free = false;
+  });
+  return free;
 }
 
 /**
- * Move a circle-like character with wall sliding. pos is any object with x/z.
- * Mutates pos and returns whether it hit something on either axis.
+ * Move a circle-like character with substepped closest-point MTV resolution and smooth wall sliding.
+ * `opts` supports { minY = 0.25, maxY = 1.85, stepHeight = 0, outNormal = null }.
  */
-export function moveCircle(pos, dx, dz, r, colliders, limit = 30.05) {
-  let blocked = false;
+export function moveCircle(pos, dx, dz, r, colliders, limit = 30.05, opts = null) {
+  const minY = opts && opts.minY !== undefined ? opts.minY : 0.25;
+  const maxY = opts && opts.maxY !== undefined ? opts.maxY : 1.85;
+  const stepHeight = opts && opts.stepHeight !== undefined ? opts.stepHeight : 0;
+  const outNormal = opts ? opts.outNormal || null : null;
+  const blockMinY = minY + stepHeight;
+  const r2 = r * r;
 
-  if (dx !== 0) {
-    let nx = pos.x + dx;
-    if (nx > limit) {
-      nx = limit;
-      blocked = true;
-    } else if (nx < -limit) {
-      nx = -limit;
-      blocked = true;
-    }
-    for (let i = 0; i < colliders.length; i++) {
-      const c = colliders[i];
-      if (c.maxY <= 0.25) continue;
-      if (circleIntersectsBox(nx, pos.z, r, c)) {
-        if (dx > 0) nx = Math.min(nx, c.minX - r - 0.001);
-        else nx = Math.max(nx, c.maxX + r + 0.001);
-        blocked = true;
-      }
-    }
-    pos.x = nx;
+  if (outNormal) {
+    outNormal.x = 0;
+    outNormal.z = 0;
   }
 
-  if (dz !== 0) {
-    let nz = pos.z + dz;
-    if (nz > limit) {
-      nz = limit;
-      blocked = true;
-    } else if (nz < -limit) {
-      nz = -limit;
-      blocked = true;
-    }
-    for (let i = 0; i < colliders.length; i++) {
-      const c = colliders[i];
-      if (c.maxY <= 0.25) continue;
-      if (circleIntersectsBox(pos.x, nz, r, c)) {
-        if (dz > 0) nz = Math.min(nz, c.minZ - r - 0.001);
-        else nz = Math.max(nz, c.maxZ + r + 0.001);
+  let blocked = false;
+  let normX = 0;
+  let normZ = 0;
+
+  const dist = Math.hypot(dx, dz);
+  const maxStep = Math.max(0.05, r * 0.45);
+  const steps = Math.max(1, Math.ceil(dist / maxStep));
+  const stepX = dx / steps;
+  const stepZ = dz / steps;
+
+  const pad = r + 0.02;
+
+  for (let s = 0; s < steps; s++) {
+    pos.x += stepX;
+    pos.z += stepZ;
+
+    for (let iter = 0; iter < 3; iter++) {
+      let pushed = false;
+
+      if (pos.x > limit) {
+        pos.x = limit;
         blocked = true;
+        normX -= 1;
+      } else if (pos.x < -limit) {
+        pos.x = -limit;
+        blocked = true;
+        normX += 1;
       }
+      if (pos.z > limit) {
+        pos.z = limit;
+        blocked = true;
+        normZ -= 1;
+      } else if (pos.z < -limit) {
+        pos.z = -limit;
+        blocked = true;
+        normZ += 1;
+      }
+
+      forEachCandidate(colliders, pos.x - pad, pos.z - pad, pos.x + pad, pos.z + pad, (c) => {
+        if (c.maxY <= blockMinY || c.minY >= maxY) return;
+        const cx = pos.x < c.minX ? c.minX : pos.x > c.maxX ? c.maxX : pos.x;
+        const cz = pos.z < c.minZ ? c.minZ : pos.z > c.maxZ ? c.maxZ : pos.z;
+        const vx = pos.x - cx;
+        const vz = pos.z - cz;
+        const d2 = vx * vx + vz * vz;
+        if (d2 >= r2) return;
+
+        blocked = true;
+        pushed = true;
+
+        if (d2 > 1e-10) {
+          const d = Math.sqrt(d2);
+          const nx = vx / d;
+          const nz = vz / d;
+          const pen = r - d + 0.0005;
+          pos.x += nx * pen;
+          pos.z += nz * pen;
+          normX += nx;
+          normZ += nz;
+        } else {
+          // Circle center lies inside the box: eject along minimum penetration axis.
+          const left = pos.x - c.minX;
+          const right = c.maxX - pos.x;
+          const back = pos.z - c.minZ;
+          const front = c.maxZ - pos.z;
+          let minPen = left;
+          let nx = -1;
+          let nz = 0;
+          if (right < minPen) { minPen = right; nx = 1; nz = 0; }
+          if (back < minPen) { minPen = back; nx = 0; nz = -1; }
+          if (front < minPen) { minPen = front; nx = 0; nz = 1; }
+          const push = minPen + r + 0.0005;
+          pos.x += nx * push;
+          pos.z += nz * push;
+          normX += nx;
+          normZ += nz;
+        }
+      });
+
+      if (!pushed) break;
     }
-    pos.z = nz;
+
+    if (pos.x > limit) pos.x = limit;
+    else if (pos.x < -limit) pos.x = -limit;
+    if (pos.z > limit) pos.z = limit;
+    else if (pos.z < -limit) pos.z = -limit;
+  }
+
+  if (outNormal && blocked) {
+    const nLen = Math.hypot(normX, normZ);
+    if (nLen > 1e-6) {
+      outNormal.x = normX / nLen;
+      outNormal.z = normZ / nLen;
+    }
   }
 
   return blocked;
+}
+
+/**
+ * Frame-rate-independent 3D vertical character physics with midpoint integration,
+ * ceiling clamping, smooth step-up ledges, and elevated cover landing (crates/barriers).
+ */
+export function resolveVertical(
+  pos,
+  velY,
+  dt,
+  r,
+  playerHeight,
+  colliders,
+  { gravity = 20.0, stepHeight = 0.28, wasOnGround = false } = {}
+) {
+  let nextVelY = velY - gravity * dt;
+  const dy = (velY + nextVelY) * 0.5 * dt;
+  let nextY = pos.y + dy;
+
+  let supportY = 0;
+  let ceilingY = Infinity;
+  const supportR = r * 0.9;
+
+  forEachCandidate(colliders, pos.x - r, pos.z - r, pos.x + r, pos.z + r, (c) => {
+    if (c.bulletIgnore) return;
+    // Ceiling test when rising
+    if (dy > 0 && c.minY >= pos.y + playerHeight - 0.08) {
+      if (circleIntersectsBox(pos.x, pos.z, r, c)) {
+        if (nextY + playerHeight > c.minY && c.minY < ceilingY) {
+          ceilingY = c.minY;
+        }
+      }
+    }
+    // Support surface test (floor + elevated props we are above or within stepHeight)
+    if (c.maxY <= pos.y + stepHeight + 0.02 && c.maxY > supportY) {
+      if (circleIntersectsBox(pos.x, pos.z, supportR, c)) {
+        supportY = c.maxY;
+      }
+    }
+  });
+
+  if (ceilingY < Infinity) {
+    nextY = Math.max(pos.y, ceilingY - playerHeight);
+    nextVelY = 0;
+  }
+
+  let onGround = false;
+  let landed = false;
+  let impactSpeed = 0;
+
+  if (nextVelY <= 0 && nextY <= supportY + 0.002) {
+    impactSpeed = -nextVelY;
+    pos.y = supportY;
+    nextVelY = 0;
+    onGround = true;
+    landed = !wasOnGround;
+  } else if (pos.y <= supportY + 0.02 && nextVelY <= 0 && supportY > pos.y) {
+    // Smooth step-up onto low edges / crate lips
+    pos.y = supportY;
+    nextVelY = 0;
+    onGround = true;
+    landed = !wasOnGround;
+  } else {
+    pos.y = Math.max(0, nextY);
+    onGround = false;
+  }
+
+  return { velY: nextVelY, onGround, landed, impactSpeed, supportY };
+}
+
+/** True if standing up at (x, y, z) does not clip into an overhead collider. */
+export function canStandAt(x, y, z, r, standingHeight, colliders) {
+  let clear = true;
+  const minHead = y + 0.35;
+  const maxHead = y + standingHeight;
+  forEachCandidate(colliders, x - r, z - r, x + r, z + r, (c) => {
+    if (!clear || c.bulletIgnore) return;
+    if (c.maxY <= minHead || c.minY >= maxHead) return;
+    if (circleIntersectsBox(x, z, r, c)) clear = false;
+  });
+  return clear;
+}
+
+/**
+ * Soft-solid horizontal separation between the player and living bots,
+ * clamped afterward with moveCircle so the player is never pushed inside a wall.
+ */
+export function resolveBodySeparation(pos, r, bots, colliders, limit = 29.85, minY = 0, maxY = 1.68) {
+  if (!bots || !bots.length) return false;
+  const minDist = r + BOT_RADIUS * 0.85;
+  const minDistSq = minDist * minDist;
+  let pushX = 0;
+  let pushZ = 0;
+  let pushed = false;
+
+  for (let i = 0; i < bots.length; i++) {
+    const b = bots[i];
+    if (!b.alive) continue;
+    if (b.pos.y + 1.85 <= minY || b.pos.y >= maxY) continue;
+    const dx = pos.x - b.pos.x;
+    const dz = pos.z - b.pos.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 >= minDistSq) continue;
+    pushed = true;
+    if (d2 > 1e-6) {
+      const d = Math.sqrt(d2);
+      const overlap = minDist - d;
+      pushX += (dx / d) * overlap * 0.72;
+      pushZ += (dz / d) * overlap * 0.72;
+    } else {
+      pushX += 0.08;
+    }
+  }
+
+  if (pushed) {
+    moveCircle(pos, pushX, pushZ, r, colliders, limit, { minY, maxY, stepHeight: 0.28 });
+  }
+  return pushed;
+}
+
+/**
+ * World bounce check for ejected shell casings and tiny debris points.
+ * Checks the floor plane and nearby AABBs, reflecting velocity across the crossed axis.
+ */
+export function collidePointWithWorld(prevX, prevY, prevZ, pos, vel, colliders, restitution = 0.36, friction = 0.6, out = null) {
+  let bounced = false;
+  let surface = 'concrete';
+
+  if (pos.y < 0.018) {
+    pos.y = 0.018;
+    if (vel.y < 0) {
+      vel.y *= -restitution;
+      vel.x *= friction;
+      vel.z *= friction;
+      bounced = true;
+      surface = 'concrete';
+    }
+  }
+
+  if (colliders) {
+    const minX = Math.min(prevX, pos.x) - 0.03;
+    const maxX = Math.max(prevX, pos.x) + 0.03;
+    const minZ = Math.min(prevZ, pos.z) - 0.03;
+    const maxZ = Math.max(prevZ, pos.z) + 0.03;
+
+    forEachCandidate(colliders, minX, minZ, maxX, maxZ, (c) => {
+      if (bounced || c.bulletIgnore || c.maxY <= 0.01) return;
+      if (
+        pos.x < c.minX || pos.x > c.maxX ||
+        pos.y < c.minY || pos.y > c.maxY ||
+        pos.z < c.minZ || pos.z > c.maxZ
+      ) {
+        return;
+      }
+
+      bounced = true;
+      surface = c.surface || 'metal';
+
+      // Reflect across the face crossed since the previous tick.
+      if (prevY >= c.maxY - 0.02) {
+        pos.y = c.maxY + 0.012;
+        vel.y = Math.abs(vel.y) * restitution;
+        vel.x *= friction;
+        vel.z *= friction;
+      } else if (prevX <= c.minX) {
+        pos.x = c.minX - 0.012;
+        vel.x = -Math.abs(vel.x) * restitution;
+        vel.y *= friction;
+        vel.z *= friction;
+      } else if (prevX >= c.maxX) {
+        pos.x = c.maxX + 0.012;
+        vel.x = Math.abs(vel.x) * restitution;
+        vel.y *= friction;
+        vel.z *= friction;
+      } else if (prevZ <= c.minZ) {
+        pos.z = c.minZ - 0.012;
+        vel.z = -Math.abs(vel.z) * restitution;
+        vel.x *= friction;
+        vel.y *= friction;
+      } else if (prevZ >= c.maxZ) {
+        pos.z = c.maxZ + 0.012;
+        vel.z = Math.abs(vel.z) * restitution;
+        vel.x *= friction;
+        vel.y *= friction;
+      } else {
+        pos.y = c.maxY + 0.012;
+        vel.y = Math.abs(vel.y) * restitution;
+      }
+    });
+  }
+
+  if (out) {
+    out.bounced = bounced;
+    out.surface = surface;
+    return out;
+  }
+  return { bounced, surface };
 }
 
 /** Ray vs sphere, returns distance or Infinity. */

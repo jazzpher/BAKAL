@@ -21,7 +21,16 @@ import { Effects } from './effects.js';
 import { WeaponRig } from './weapon.js';
 import { BotManager, DIFFICULTY } from './bots.js';
 import { HUD } from './hud.js';
-import { PLAYER_RADIUS, raySphere, moveCircle } from './physics.js';
+import {
+  PLAYER_RADIUS,
+  raySphere,
+  raycastWorld,
+  moveCircle,
+  resolveVertical,
+  canStandAt,
+  resolveBodySeparation,
+  createColliderIndex,
+} from './physics.js';
 
 /* ---------------------------------------------------------------------------
    BAKAL — Free-for-All Deathmatch
@@ -31,11 +40,16 @@ import { PLAYER_RADIUS, raySphere, moveCircle } from './physics.js';
 
 const WIN_KILLS = 20;
 const MATCH_TIME = 300;
-const RELOAD_TIME = 2.35;
+const RELOAD_TIME_TACTICAL = 2.05;
+const RELOAD_TIME_EMPTY = 2.45;
 const SHOT_INTERVAL = 0.1;
 const BASE_FOV = 74;
-const ADS_FOV = 56;
+const ADS_FOV = 54;
 const MENU_FOV = 50;
+const GRAVITY = 20.0;
+const JUMP_VEL = 7.15;
+const COYOTE_TIME = 0.11;
+const JUMP_BUFFER = 0.12;
 const REGEN_DELAY = 4.2;
 const REGEN_RATE = 16;
 const RESPAWN_TIME = 3.0;
@@ -127,7 +141,7 @@ async function boot() {
   }
 
   const canvas = $('game-canvas');
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
@@ -165,15 +179,15 @@ async function boot() {
   if (envScene.dispose) envScene.dispose();
   pmrem.dispose();
 
-  const textures = createTextures(renderer);
+  const textures = createTextures(renderer, { integrated: integratedGPU });
   const world = createWorld(scene, renderer, textures);
+  world.colliders._index = createColliderIndex(world.colliders);
   const audio = new AudioEngine();
   audio.setVolume(settings.volume);
   const hud = new HUD();
   const effects = new Effects(scene, textures);
   const rig = new WeaponRig(camera, textures);
   effects.setMuzzleParent(rig.viewRifle.userData.muzzle);
-  camera.add(rig.root);
 
   /* ----------------------------- Game state ----------------------------- */
   const G = {
@@ -190,15 +204,22 @@ async function boot() {
 
   const player = {
     kind: 'player', name: 'YOU', color: '#ffb35f', hex: 0xffb35f,
-    alive: false, x: 0, y: 0, z: 26.6, eyeHeight: 1.68, spawnShield: 0, hp: 100,
+    alive: false, x: 0, y: 0, z: 26.6, yaw: 0, eyeHeight: 1.68, spawnShield: 0, hp: 100,
     kills: 0, deaths: 0, streak: 0, bestStreak: 0, shots: 0, hits: 0, headshotKills: 0, damageDealt: 0,
   };
 
   const ps = {
     pos: new THREE.Vector3(0, 0, 26.6), velX: 0, velZ: 0, velY: 0, yaw: 0, pitch: 0,
-    eyeHeight: 1.68, onGround: true, crouching: false, sprinting: false, adsActive: false, lean: 0,
-    mag: 30, reserve: 150, reloading: false, reloadT: 0, fireCooldown: 0, autoReloadTimer: 0, dryCooldown: 0,
-    bloom: 0, recoilPitch: 0, recoilYaw: 0, respawnTimer: 0, lastDamageTime: -99, damageAge: 99,
+    eyeHeight: 1.68, onGround: true, crouching: false, wantUncrouch: false, sprinting: false, adsActive: false, lean: 0,
+    coyoteTimer: 0, jumpBuffer: 0, landDip: 0, landDipVel: 0,
+    mag: 30, reserve: 150, reloading: false, reloadT: 0, reloadDur: RELOAD_TIME_EMPTY, reloadIsEmpty: false,
+    fireMode: 'auto', singleFired: false, sprintOutTimer: 0,
+    fireCooldown: 0, autoReloadTimer: 0, dryCooldown: 0,
+    bloom: 0, burstCount: 0, timeSinceShot: 99,
+    recoilPitch: 0, recoilYaw: 0, recoilVelPitch: 0, recoilVelYaw: 0, recoilRecoverDelay: 0,
+    camPunchPitch: 0, camPunchYaw: 0, camPunchRoll: 0,
+    camPunchVelP: 0, camPunchVelY: 0, camPunchVelR: 0,
+    respawnTimer: 0, lastDamageTime: -99, damageAge: 99,
     shake: 0, bobTime: 0, stepAccum: 0, deathDrop: 0, deathRoll: 0, jumpQueued: false,
   };
 
@@ -210,11 +231,16 @@ async function boot() {
   let composer = null;
   let fpsAccum = 0;
   let fpsFrames = 0;
+  let cachedLeader = 'YOU';
+  let lastRenderW = 0;
+  let lastRenderH = 0;
+  let lastRenderPR = 0;
 
   function syncPlayer() {
     player.x = ps.pos.x;
     player.y = ps.pos.y;
     player.z = ps.pos.z;
+    player.yaw = ps.yaw;
     player.eyeHeight = ps.eyeHeight;
   }
 
@@ -255,6 +281,10 @@ async function boot() {
     const w = window.innerWidth;
     const h = window.innerHeight;
     const pr = effectivePixelRatio();
+    if (w === lastRenderW && h === lastRenderH && Math.abs(pr - lastRenderPR) < 0.001) return;
+    lastRenderW = w;
+    lastRenderH = h;
+    lastRenderPR = pr;
     renderer.setPixelRatio(pr);
     renderer.setSize(w, h, false);
     composer.setPixelRatio(pr);
@@ -397,6 +427,15 @@ async function boot() {
   });
 
   /* ----------------------------- Input ----------------------------- */
+  function toggleFireMode() {
+    if (!player.alive || G.mode !== 'playing') return;
+    ps.fireMode = ps.fireMode === 'auto' ? 'single' : 'auto';
+    ps.singleFired = false;
+    rig.setFireMode(ps.fireMode);
+    audio.playFireModeSwitch();
+    hud.showHint(ps.fireMode === 'auto' ? 'FIRE MODE // FULL-AUTO' : 'FIRE MODE // SINGLE', 1.2);
+  }
+
   document.addEventListener('mousemove', (e) => {
     if (G.mode !== 'playing' || !player.alive) return;
     if (!debugMode && document.pointerLockElement !== canvas) return;
@@ -404,8 +443,21 @@ async function boot() {
     const my = clamp(e.movementY || 0, -260, 260);
     const zoom = 1 - rig.adsAmount * 0.28;
     const sens = 0.00215 * settings.sensitivity * zoom;
-    ps.yaw -= mx * sens;
-    ps.pitch = clamp(ps.pitch - my * sens, -1.46, 1.46);
+    const dxYaw = -mx * sens;
+    const dyPitch = -my * sens;
+    ps.yaw += dxYaw;
+    ps.pitch = clamp(ps.pitch + dyPitch, -1.46, 1.46);
+    // Smart pull-down compensation: pulling against active recoil consumes recoverable offset
+    // so releasing the trigger after manual spray control never dives into the floor.
+    const downPull = -dyPitch;
+    if (downPull > 0 && ps.recoilPitch > 0) {
+      ps.recoilPitch = Math.max(0, ps.recoilPitch - downPull);
+    }
+    if (dxYaw !== 0 && ps.recoilYaw !== 0 && dxYaw * ps.recoilYaw < 0) {
+      const mag = Math.abs(dxYaw);
+      if (Math.abs(ps.recoilYaw) <= mag) ps.recoilYaw = 0;
+      else ps.recoilYaw += dxYaw;
+    }
     rig.addLook(mx, my);
   });
 
@@ -415,18 +467,37 @@ async function boot() {
     if (debugMode && e.target && e.target.closest && e.target.closest('button, input, .overlay')) return;
     if (!player.alive) return;
     if (e.button === 0) {
+      // Tactical reload cancel: clicking LMB early when chambered mag still has ammo
+      if (ps.reloading && ps.mag > 0 && ps.reloadT < ps.reloadDur * 0.65) {
+        ps.reloading = false;
+        ps.reloadT = 0;
+        rig.cancelReload();
+        audio.cancelReload();
+      }
       input.firing = true;
+      ps.singleFired = false;
+      rig.cancelInspect();
       if (ps.mag === 0 && ps.reserve > 0 && !ps.reloading) startReload();
       else if (ps.mag === 0 && ps.reserve === 0) {
         audio.playDryFire();
         hud.showHint('OUT OF AMMO // NO RESERVE', 1.5, true);
       }
     } else if (e.button === 2) {
+      if (ps.reloading && ps.mag > 0 && ps.reloadT < ps.reloadDur * 0.65) {
+        ps.reloading = false;
+        ps.reloadT = 0;
+        rig.cancelReload();
+        audio.cancelReload();
+      }
       input.ads = true;
+      rig.cancelInspect();
     }
   });
   window.addEventListener('mouseup', (e) => {
-    if (e.button === 0) input.firing = false;
+    if (e.button === 0) {
+      input.firing = false;
+      ps.singleFired = false;
+    }
     if (e.button === 2) input.ads = false;
   });
   window.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -445,13 +516,28 @@ async function boot() {
     if (e.repeat) return;
     keys.add(e.code);
     if (e.code === 'KeyR' && player.alive) startReload();
-    else if (e.code === 'KeyC' && player.alive) ps.crouching = !ps.crouching;
-    else if (e.code === 'Space' && player.alive) ps.jumpQueued = true;
+    else if (e.code === 'KeyB' && player.alive) toggleFireMode();
+    else if (e.code === 'KeyF' && player.alive) rig.startInspect();
+    else if (e.code === 'KeyC' && player.alive) {
+      if (!ps.crouching) {
+        ps.crouching = true;
+        ps.wantUncrouch = false;
+      } else if (canStandAt(ps.pos.x, ps.pos.y, ps.pos.z, PLAYER_RADIUS, 1.72, world.colliders)) {
+        ps.crouching = false;
+        ps.wantUncrouch = false;
+      } else {
+        ps.wantUncrouch = true;
+      }
+    } else if (e.code === 'Space' && player.alive) {
+      ps.jumpQueued = true;
+      ps.jumpBuffer = JUMP_BUFFER;
+    }
   });
   window.addEventListener('keyup', (e) => keys.delete(e.code));
   window.addEventListener('blur', () => {
     input.firing = false;
     input.ads = false;
+    ps.singleFired = false;
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && G.mode === 'playing' && !debugMode) pauseGame();
@@ -497,6 +583,16 @@ async function boot() {
     const dx = dir.x, dy = dir.y, dz = dir.z;
 
     const test = (kind, bot, pos, eyeHeight, shielded) => {
+      // Coarse bounding sphere reject (center y+1.0, radius 1.2 m)
+      const cx = pos.x - ox;
+      const cy = pos.y + 1.0 - oy;
+      const cz = pos.z - oz;
+      const cDist2 = cx * cx + cy * cy + cz * cz;
+      if (cDist2 > 1.44) {
+        const proj = cx * dx + cy * dy + cz * dz;
+        if (proj < 0 || proj - 1.2 >= bestT || cDist2 - proj * proj > 1.44) return;
+      }
+
       const isBot = kind === 'bot';
       // Head sphere (helmet included)
       let t = raySphere(ox, oy, oz, dx, dy, dz, pos.x, pos.y + (isBot ? 1.69 : eyeHeight + 0.02), pos.z, isBot ? 0.205 : 0.19);
@@ -536,16 +632,29 @@ async function boot() {
   const _right = new THREE.Vector3();
   const _upv = new THREE.Vector3();
   const _origin = new THREE.Vector3();
+  const _muzzlePos = new THREE.Vector3();
+  const _playerVel = new THREE.Vector3();
   const _tmp = new THREE.Vector3();
   const _tmp2 = new THREE.Vector3();
+  const _worldHit = {
+    distance: 0,
+    hit: false,
+    point: new THREE.Vector3(),
+    normal: new THREE.Vector3(),
+    surface: 'concrete',
+    collider: null,
+    kind: 'world',
+  };
 
   function startReload() {
     if (!player.alive || ps.reloading || ps.mag >= 30 || ps.reserve <= 0 || G.mode !== 'playing') return;
     ps.reloading = true;
     ps.reloadT = 0;
+    ps.reloadIsEmpty = ps.mag === 0;
+    ps.reloadDur = ps.reloadIsEmpty ? RELOAD_TIME_EMPTY : RELOAD_TIME_TACTICAL;
     ps.autoReloadTimer = 0;
-    rig.startReload(RELOAD_TIME);
-    audio.startReload(RELOAD_TIME);
+    rig.startReload(ps.reloadDur, ps.reloadIsEmpty);
+    audio.startReload(ps.reloadDur, ps.reloadIsEmpty);
   }
 
   function finishReload() {
@@ -566,23 +675,27 @@ async function boot() {
     ps.mag--;
     player.shots++;
 
-    const yaw = ps.yaw + ps.recoilYaw;
-    const pitch = ps.pitch + ps.recoilPitch;
+    // Fire directly along camera aim (recoil climbs ps.pitch / ps.yaw smoothly)
+    const yaw = ps.yaw;
+    const pitch = ps.pitch;
     const cp = Math.cos(pitch);
     _dir.set(-Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp).normalize();
     _right.set(Math.cos(yaw), 0, -Math.sin(yaw));
     _upv.crossVectors(_right, _dir).normalize();
 
-    const spread = (ps.adsActive ? 0.0062 : 0.0155) + ps.bloom + (ps.sprinting ? 0.02 : 0) + (!ps.onGround ? 0.016 : 0) + (ps.crouching ? -0.0025 : 0);
+    const spd = Math.hypot(ps.velX, ps.velZ);
+    const moveSpread = clamp(spd / 5.0, 0, 1) * (ps.adsActive ? 0.0045 : 0.0145);
+    let spread = (ps.adsActive ? 0.0012 : 0.0145) + moveSpread + ps.bloom + (!ps.onGround ? 0.032 : 0);
+    if (ps.crouching) spread *= 0.72;
     const ang = rand(0, Math.PI * 2);
-    const rad = Math.sqrt(Math.random()) * Math.tan(Math.max(0.001, spread));
+    const rad = Math.sqrt(Math.random()) * Math.tan(Math.max(0.0005, spread));
     _dir.addScaledVector(_right, Math.cos(ang) * rad).addScaledVector(_upv, Math.sin(ang) * rad).normalize();
 
     _origin.copy(camera.position);
-    const worldHit = world.raycastWorld(_origin, _dir, 150);
+    const worldHit = raycastWorld(_origin, _dir, world.colliders, 150, _worldHit);
     const maxD = worldHit.hit ? worldHit.distance : 150;
     const ch = raycastCombatants(_origin, _dir, maxD, { excludeBot: null, includePlayer: false });
-    const muzzle = rig.getMuzzleWorld(new THREE.Vector3());
+    const muzzle = rig.getMuzzleWorld(_muzzlePos);
     let endPoint;
 
     if (ch) {
@@ -591,8 +704,11 @@ async function boot() {
         effects.hitSpark(ch.point, _dir, [0.45, 1.75, 2.6], 10);
       } else {
         const mult = ch.part === 'head' ? 1.72 : ch.part === 'legs' ? 0.67 : 1.0;
-        const dmg = Math.round(36 * mult);
-        const res = bots.damageBot(ch.bot, dmg, player, { headshot: ch.part === 'head' });
+        // 7.62x39 damage dropoff: full 36 up to 34 m, tapering cleanly to 31 at 62 m
+        const distT = clamp((ch.distance - 34) / 28, 0, 1);
+        const baseDmg = 36 - distT * 5;
+        const dmg = Math.round(baseDmg * mult);
+        const res = bots.damageBot(ch.bot, dmg, player, { headshot: ch.part === 'head', hitDir: _dir });
         if (res.hit) {
           player.hits++;
           player.damageDealt += dmg;
@@ -608,17 +724,38 @@ async function boot() {
       endPoint = _tmp.copy(_origin).addScaledVector(_dir, 95);
     }
 
+    _playerVel.set(ps.velX, ps.velY, ps.velZ);
     effects.tracer(muzzle, endPoint);
     effects.muzzleFlash();
-    effects.ejectShell(rig.getEjectWorld(_tmp2), camera.quaternion);
+    effects.muzzleSmoke(muzzle, _dir);
+    effects.ejectShell(rig.getEjectWorld(_tmp2), camera.quaternion, _playerVel);
     rig.onFire();
     audio.playShot({ isPlayer: true });
 
-    const kick = (ps.adsActive ? 0.0052 : 0.0088) * (ps.crouching ? 0.82 : 1) * rand(0.82, 1.18);
-    ps.recoilPitch = Math.min(0.18, ps.recoilPitch + kick);
-    ps.recoilYaw += rand(-0.0048, 0.0048) * (ps.adsActive ? 0.65 : 1);
-    ps.bloom = Math.min(0.03, ps.bloom + (ps.adsActive ? 0.0021 : 0.0041));
+    // Authentic PUBG AKM recoil curve with velocity impulse climb & horizontal drift
+    const moveFactor = 1 + clamp(spd / 5.5, 0, 1) * 0.14;
+    const stanceMul = (ps.adsActive ? 0.86 : 1.12) * (ps.crouching ? 0.72 : 1.0) * moveFactor * (!ps.onGround ? 1.32 : 1.0);
+    const shotIdx = ps.burstCount;
+    const baseV = shotIdx === 0 ? 0.0205 : shotIdx < 5 ? 0.0172 : 0.0152;
+    const vKick = baseV * stanceMul * rand(0.9, 1.12);
+    const hKick = shotIdx < 4
+      ? (0.0014 + rand(-0.0038, 0.0038)) * stanceMul
+      : (Math.sin(shotIdx * 1.15) * 0.0032 + rand(-0.0068, 0.0068)) * stanceMul;
+
+    ps.recoilVelPitch += vKick * 24;
+    ps.recoilVelYaw += hKick * 24;
+    ps.recoilRecoverDelay = ps.fireMode === 'single' ? 0.065 : 0.095;
+
+    // Additive visual camera punch spring (does not alter raycast aim)
+    ps.camPunchVelP += vKick * 6.5;
+    ps.camPunchVelY += hKick * 4.0;
+    ps.camPunchVelR += rand(-1, 1) * 0.08 * stanceMul;
+
+    ps.bloom = Math.min(ps.adsActive ? 0.016 : 0.034, ps.bloom + (ps.adsActive ? 0.0016 : 0.0045));
+    ps.burstCount++;
+    ps.timeSinceShot = 0;
     ps.fireCooldown = SHOT_INTERVAL;
+    if (ps.fireMode === 'single') ps.singleFired = true;
 
     if (ps.mag === 0 && ps.reserve > 0) ps.autoReloadTimer = 0.28;
     return true;
@@ -628,7 +765,7 @@ async function boot() {
     if (G.mode !== 'playing') return;
     audio.playShot({ position: origin, listener: { pos: camera.position, yaw: ps.yaw }, isPlayer: false, gain: 0.92 });
 
-    const worldHit = world.raycastWorld(origin, dir, 125);
+    const worldHit = raycastWorld(origin, dir, world.colliders, 125, _worldHit);
     const maxD = worldHit.hit ? worldHit.distance : 125;
     const ch = raycastCombatants(origin, dir, maxD, { excludeBot: bot, includePlayer: true });
     let endPoint;
@@ -644,7 +781,7 @@ async function boot() {
       } else {
         const other = ch.bot;
         const mult = ch.part === 'head' ? 1.55 : ch.part === 'legs' ? 0.72 : 1.0;
-        const res = bots.damageBot(other, damage * mult, bot.combatant, { headshot: ch.part === 'head' });
+        const res = bots.damageBot(other, damage * mult, bot.combatant, { headshot: ch.part === 'head', hitDir: dir });
         if (res.hit) effects.hitSpark(ch.point, dir, [1.85, 0.55, 0.3], 7);
       }
     } else if (worldHit.hit) {
@@ -663,7 +800,8 @@ async function boot() {
     ps.damageAge = 0;
     G.damageFlash = Math.min(1, G.damageFlash + 0.56);
     ps.shake = Math.min(1.25, ps.shake + 0.52);
-    ps.recoilPitch += rand(-0.004, 0.012);
+    ps.camPunchVelP += rand(0.05, 0.14);
+    ps.camPunchVelR += rand(-0.22, 0.22);
     audio.hurt();
     if (player.hp <= 0) killPlayer(attacker, info);
   }
@@ -688,6 +826,7 @@ async function boot() {
     ps.reloading = false;
     input.firing = false;
     input.ads = false;
+    ps.singleFired = false;
     rig.cancelReload();
     audio.cancelReload();
     audio.death();
@@ -719,6 +858,7 @@ async function boot() {
     }
     hud.addFeed(killer, victim, info, player);
     const standings = getStandings();
+    if (standings[0]) cachedLeader = standings[0].kind === 'player' ? 'YOU' : standings[0].name;
     hud.updateLeaderboard(standings);
 
     if (killerIsPlayer && player.kills >= WIN_KILLS) {
@@ -757,21 +897,45 @@ async function boot() {
     syncPlayer();
   }
 
+  function resetRecoilState() {
+    ps.bloom = 0;
+    ps.burstCount = 0;
+    ps.timeSinceShot = 99;
+    ps.recoilPitch = 0;
+    ps.recoilYaw = 0;
+    ps.recoilVelPitch = 0;
+    ps.recoilVelYaw = 0;
+    ps.recoilRecoverDelay = 0;
+    ps.camPunchPitch = 0;
+    ps.camPunchYaw = 0;
+    ps.camPunchRoll = 0;
+    ps.camPunchVelP = 0;
+    ps.camPunchVelY = 0;
+    ps.camPunchVelR = 0;
+  }
+
   function respawnPlayer() {
     choosePlayerSpawn();
     ps.eyeHeight = 1.68;
     ps.crouching = false;
+    ps.wantUncrouch = false;
     ps.sprinting = false;
     ps.adsActive = false;
+    ps.coyoteTimer = 0;
+    ps.jumpBuffer = 0;
+    ps.landDip = 0;
+    ps.landDipVel = 0;
     ps.reloading = false;
     ps.reloadT = 0;
+    ps.reloadDur = RELOAD_TIME_TACTICAL;
+    ps.reloadIsEmpty = false;
+    ps.singleFired = false;
+    ps.sprintOutTimer = 0;
     ps.mag = 30;
     ps.reserve = Math.max(ps.reserve, 150);
     ps.fireCooldown = 0;
     ps.autoReloadTimer = 0;
-    ps.bloom = 0;
-    ps.recoilPitch = 0;
-    ps.recoilYaw = 0;
+    resetRecoilState();
     ps.deathDrop = 0;
     ps.deathRoll = 0;
     ps.lean = 0;
@@ -808,18 +972,22 @@ async function boot() {
     G.damageFlash = 0;
     G.winner = null;
     G.endReason = null;
+    cachedLeader = 'YOU';
 
     Object.assign(player, {
       alive: true, hp: 100, kills: 0, deaths: 0, streak: 0, bestStreak: 0, shots: 0, hits: 0,
-      headshotKills: 0, damageDealt: 0, spawnShield: SPAWN_SHIELD, x: 0, y: 0, z: 26.6, eyeHeight: 1.68,
+      headshotKills: 0, damageDealt: 0, spawnShield: SPAWN_SHIELD, x: 0, y: 0, z: 26.6, yaw: 0, eyeHeight: 1.68,
     });
     Object.assign(ps, {
-      velX: 0, velZ: 0, velY: 0, yaw: 0, pitch: 0, eyeHeight: 1.68, onGround: true, crouching: false,
-      sprinting: false, adsActive: false, lean: 0, mag: 30, reserve: 150, reloading: false, reloadT: 0,
-      fireCooldown: 0, autoReloadTimer: 0, dryCooldown: 0, bloom: 0, recoilPitch: 0, recoilYaw: 0,
+      velX: 0, velZ: 0, velY: 0, yaw: 0, pitch: 0, eyeHeight: 1.68, onGround: true, crouching: false, wantUncrouch: false,
+      sprinting: false, adsActive: false, lean: 0, coyoteTimer: 0, jumpBuffer: 0, landDip: 0, landDipVel: 0,
+      mag: 30, reserve: 150, reloading: false, reloadT: 0, reloadDur: RELOAD_TIME_TACTICAL, reloadIsEmpty: false,
+      fireMode: 'auto', singleFired: false, sprintOutTimer: 0,
+      fireCooldown: 0, autoReloadTimer: 0, dryCooldown: 0,
       respawnTimer: 0, lastDamageTime: -99, damageAge: 99, shake: 0, bobTime: 0, stepAccum: 0,
       deathDrop: 0, deathRoll: 0, jumpQueued: false,
     });
+    resetRecoilState();
     ps.pos.set(0, 0, 26.6);
     syncPlayer();
     input.firing = false;
@@ -832,6 +1000,7 @@ async function boot() {
     syncPlayer();
 
     effects.clear();
+    rig.setFireMode('auto');
     rig.setShowcase(false);
     rig.setVisible(true);
     rig.reset();
@@ -848,7 +1017,7 @@ async function boot() {
     hud.clearFeed();
     hud.updateLeaderboard(getStandings());
     hud.updateVitals(player, ps, false);
-    hud.updateWeapon(player, ps, { adsAmount: 0, sprinting: false, moving: false, reloadDuration: RELOAD_TIME });
+    hud.updateWeapon(player, ps, { adsAmount: 0, sprinting: false, moving: false, reloadDuration: ps.reloadDur });
     hud.updateTimer(G.timeLeft, 'YOU');
     hud.showMatchStart();
     hud.showHint('FREE-FOR-ALL // FIRST TO 20 ELIMINATIONS', 3.0);
@@ -987,8 +1156,19 @@ async function boot() {
     updateSettingsUI();
   }
 
+  const _wallNormal = { x: 0, z: 0 };
+  const onShellBounce = (surface, speed) => {
+    const g = clamp(speed / 5.5, 0.25, 1.0);
+    if (g > 0.25) audio.playShellClink(surface, g);
+  };
+
+  function stepCamSpring(val, vel, stiffness, damping, dt) {
+    const nextVel = vel + (-val * stiffness - vel * damping) * dt;
+    return [val + nextVel * dt, nextVel];
+  }
+
   /* ----------------------------- Player simulation ----------------------------- */
-  function updateMovement(dt) {
+  function stepMovement(dt) {
     const fwd = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
     const strafe = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
     const len = Math.hypot(fwd, strafe);
@@ -1002,50 +1182,101 @@ async function boot() {
       wx = -sinY * nf + cosY * ns;
       wz = -cosY * nf - sinY * ns;
     }
+
+    const playerH = ps.crouching ? 1.24 : 1.72;
+    if (ps.wantUncrouch && ps.crouching && canStandAt(ps.pos.x, ps.pos.y, ps.pos.z, PLAYER_RADIUS, 1.72, world.colliders)) {
+      ps.crouching = false;
+      ps.wantUncrouch = false;
+    }
+
+    const wasSprinting = ps.sprinting;
     const shift = keys.has('ShiftLeft') || keys.has('ShiftRight');
-    ps.sprinting = shift && fwd > 0 && len > 0 && !input.ads && !ps.reloading && !ps.crouching && ps.onGround;
+    ps.sprinting = shift && fwd > 0 && len > 0 && !input.ads && !input.firing && !ps.reloading && !ps.crouching && ps.onGround;
+    if (wasSprinting && !ps.sprinting && input.firing) ps.sprintOutTimer = 0.09;
     ps.adsActive = input.ads && !ps.reloading && !ps.sprinting;
 
     let speed = ps.crouching ? 2.65 : ps.sprinting ? 7.05 : ps.adsActive ? 3.35 : 4.95;
     if (ps.reloading) speed *= 0.92;
     const tvx = wx * speed;
     const tvz = wz * speed;
-    const accel = ps.onGround ? 14 : 4.2;
-    const k = 1 - Math.exp(-dt * accel);
-    ps.velX += (tvx - ps.velX) * k;
-    ps.velZ += (tvz - ps.velZ) * k;
+
+    if (ps.onGround) {
+      // Crisp counter-strafe braking when stopping or reversing direction
+      const dot = tvx * ps.velX + tvz * ps.velZ;
+      const braking = len === 0 || dot < 0;
+      const accel = braking ? 21.5 : 16.5;
+      const k = 1 - Math.exp(-dt * accel);
+      ps.velX += (tvx - ps.velX) * k;
+      ps.velZ += (tvz - ps.velZ) * k;
+    } else if (len > 0) {
+      // Gentle air steering that preserves horizontal momentum without opposite input
+      const airSpeed = Math.hypot(ps.velX, ps.velZ);
+      const dot = tvx * ps.velX + tvz * ps.velZ;
+      const k = 1 - Math.exp(-dt * 5.2);
+      if (dot < 0 || airSpeed < speed) {
+        ps.velX += (tvx - ps.velX) * k;
+        ps.velZ += (tvz - ps.velZ) * k;
+      } else {
+        // Redirect momentum smoothly without draining forward speed
+        const desiredLen = Math.max(airSpeed, speed);
+        const targetX = wx * desiredLen;
+        const targetZ = wz * desiredLen;
+        ps.velX += (targetX - ps.velX) * k;
+        ps.velZ += (targetZ - ps.velZ) * k;
+      }
+    }
     if (Math.abs(ps.velX) < 0.008) ps.velX = 0;
     if (Math.abs(ps.velZ) < 0.008) ps.velZ = 0;
 
+    if (ps.onGround) ps.coyoteTimer = COYOTE_TIME;
+    else ps.coyoteTimer = Math.max(0, ps.coyoteTimer - dt);
+
     if (ps.jumpQueued) {
-      if (ps.onGround) {
-        ps.velY = 5.85;
-        ps.onGround = false;
-        ps.crouching = false;
-        audio.jump();
-      }
+      ps.jumpBuffer = JUMP_BUFFER;
       ps.jumpQueued = false;
+    } else if (ps.jumpBuffer > 0) {
+      ps.jumpBuffer = Math.max(0, ps.jumpBuffer - dt);
     }
 
-    const bx = ps.pos.x;
-    const bz = ps.pos.z;
-    const blocked = moveCircle(ps.pos, ps.velX * dt, ps.velZ * dt, PLAYER_RADIUS, world.colliders, 29.85);
-    if (blocked) {
-      const movedX = ps.pos.x - bx;
-      const movedZ = ps.pos.z - bz;
-      if (Math.abs(ps.velX * dt) > 1e-6 && Math.abs(movedX) < Math.abs(ps.velX * dt) * 0.3) ps.velX *= 0.18;
-      if (Math.abs(ps.velZ * dt) > 1e-6 && Math.abs(movedZ) < Math.abs(ps.velZ * dt) * 0.3) ps.velZ *= 0.18;
-    }
-
-    if (!ps.onGround || ps.velY > 0) {
-      ps.velY -= 17.5 * dt;
-      ps.pos.y += ps.velY * dt;
-      if (ps.pos.y <= 0) {
-        if (ps.velY < -3.2) audio.land();
-        ps.pos.y = 0;
-        ps.velY = 0;
-        ps.onGround = true;
+    if (ps.jumpBuffer > 0 && ps.coyoteTimer > 0) {
+      ps.velY = JUMP_VEL;
+      ps.onGround = false;
+      ps.coyoteTimer = 0;
+      ps.jumpBuffer = 0;
+      if (ps.crouching && canStandAt(ps.pos.x, ps.pos.y, ps.pos.z, PLAYER_RADIUS, 1.72, world.colliders)) {
+        ps.crouching = false;
+        ps.wantUncrouch = false;
       }
+      audio.jump();
+    }
+
+    const blocked = moveCircle(ps.pos, ps.velX * dt, ps.velZ * dt, PLAYER_RADIUS, world.colliders, 29.85, {
+      minY: ps.pos.y,
+      maxY: ps.pos.y + playerH,
+      stepHeight: 0.28,
+      outNormal: _wallNormal,
+    });
+    if (blocked) {
+      const vn = ps.velX * _wallNormal.x + ps.velZ * _wallNormal.z;
+      if (vn < 0) {
+        ps.velX -= _wallNormal.x * vn;
+        ps.velZ -= _wallNormal.z * vn;
+      }
+    }
+
+    resolveBodySeparation(ps.pos, PLAYER_RADIUS, bots.bots, world.colliders, 29.85, ps.pos.y, ps.pos.y + playerH);
+
+    const vres = resolveVertical(ps.pos, ps.velY, dt, PLAYER_RADIUS, playerH, world.colliders, {
+      gravity: GRAVITY,
+      stepHeight: 0.28,
+      wasOnGround: ps.onGround,
+    });
+    ps.velY = vres.velY;
+    ps.onGround = vres.onGround;
+    if (vres.landed && vres.impactSpeed > 2.2) {
+      audio.land(vres.impactSpeed);
+      rig.onLand(vres.impactSpeed);
+      ps.landDipVel -= clamp(vres.impactSpeed / 12, 0.2, 1.1) * 1.1;
     }
 
     const eyeTarget = ps.crouching ? 1.12 : 1.68;
@@ -1063,21 +1294,27 @@ async function boot() {
     }
   }
 
+  function updateMovement(dt) {
+    const steps = Math.max(1, Math.ceil(dt / (1 / 60)));
+    const sdt = dt / steps;
+    for (let i = 0; i < steps; i++) stepMovement(sdt);
+  }
+
   function updateCamera(dt) {
     const spd = Math.hypot(ps.velX, ps.velZ);
     const moveK = ps.onGround ? clamp(spd / 5, 0, 1) : 0;
     const adsAmt = rig.adsAmount;
-    const bob = Math.sin(ps.bobTime) * 0.022 * moveK * (1 - adsAmt * 0.72);
-    const bobX = Math.cos(ps.bobTime * 0.5) * 0.011 * moveK * (1 - adsAmt * 0.8);
+    const bob = Math.sin(ps.bobTime) * 0.022 * moveK * (1 - adsAmt * 0.76);
+    const bobX = Math.cos(ps.bobTime * 0.5) * 0.011 * moveK * (1 - adsAmt * 0.82);
     const strafe = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
-    const leanTarget = strafe * -0.012 * clamp(spd / 4, 0, 1) * (1 - adsAmt * 0.6);
+    const leanTarget = strafe * -0.012 * clamp(spd / 4, 0, 1) * (1 - adsAmt * 0.65);
     ps.lean += (leanTarget - ps.lean) * (1 - Math.exp(-dt * 8));
     const sh = ps.shake;
     const shX = (Math.random() - 0.5) * 0.035 * sh;
     const shY = (Math.random() - 0.5) * 0.03 * sh;
-    camera.position.set(ps.pos.x + bobX + shX, ps.pos.y + ps.eyeHeight + bob + shY - ps.deathDrop, ps.pos.z);
-    const roll = ps.lean + (Math.random() - 0.5) * 0.018 * sh + ps.deathRoll * Math.min(1, ps.deathDrop / 0.5);
-    camera.rotation.set(ps.pitch + ps.recoilPitch, ps.yaw + ps.recoilYaw, roll, 'YXZ');
+    camera.position.set(ps.pos.x + bobX + shX, ps.pos.y + ps.eyeHeight + bob + shY + ps.landDip - ps.deathDrop, ps.pos.z);
+    const roll = ps.lean + ps.camPunchRoll + (Math.random() - 0.5) * 0.018 * sh + ps.deathRoll * Math.min(1, ps.deathDrop / 0.5);
+    camera.rotation.set(clamp(ps.pitch + ps.camPunchPitch, -1.48, 1.48), ps.yaw + ps.camPunchYaw, roll, 'YXZ');
 
     let targetFov = BASE_FOV + (ADS_FOV - BASE_FOV) * adsAmt + rig.sprint * 1.8;
     if (!player.alive) targetFov = BASE_FOV;
@@ -1091,9 +1328,10 @@ async function boot() {
   function updateWeaponTimers(dt) {
     if (ps.fireCooldown > 0) ps.fireCooldown -= dt;
     if (ps.dryCooldown > 0) ps.dryCooldown -= dt;
+    if (ps.sprintOutTimer > 0) ps.sprintOutTimer = Math.max(0, ps.sprintOutTimer - dt);
     if (ps.reloading) {
       ps.reloadT += dt;
-      if (ps.reloadT >= RELOAD_TIME) finishReload();
+      if (ps.reloadT >= ps.reloadDur) finishReload();
     }
     if (ps.autoReloadTimer > 0) {
       ps.autoReloadTimer -= dt;
@@ -1115,17 +1353,55 @@ async function boot() {
     ps.shake *= Math.exp(-dt * 5.6);
 
     if (player.alive) {
-      const rec = Math.exp(-dt * 6.2);
-      ps.recoilPitch *= rec;
-      ps.recoilYaw *= rec;
-      ps.bloom = Math.max(0, ps.bloom - dt * 0.055);
+      ps.timeSinceShot += dt;
+      if (ps.recoilRecoverDelay > 0) ps.recoilRecoverDelay = Math.max(0, ps.recoilRecoverDelay - dt);
+
+      // Integrate recoil velocity smoothly into camera aim and tracked uncompensated offset
+      if (ps.recoilVelPitch !== 0 || ps.recoilVelYaw !== 0) {
+        const decay = Math.exp(-dt * 24);
+        const dP = (ps.recoilVelPitch * (1 - decay)) / 24;
+        const dY = (ps.recoilVelYaw * (1 - decay)) / 24;
+        ps.recoilVelPitch *= decay;
+        ps.recoilVelYaw *= decay;
+        if (Math.abs(ps.recoilVelPitch) < 1e-5) ps.recoilVelPitch = 0;
+        if (Math.abs(ps.recoilVelYaw) < 1e-5) ps.recoilVelYaw = 0;
+        ps.pitch = clamp(ps.pitch + dP, -1.46, 1.46);
+        ps.yaw += dY;
+        ps.recoilPitch = Math.max(0, ps.recoilPitch + dP);
+        ps.recoilYaw += dY;
+      }
+
+      // Recover only remaining uncompensated recoil after firing stops / delay elapses
+      if (ps.recoilRecoverDelay <= 0 && (!input.firing || ps.fireMode === 'single')) {
+        if (ps.recoilPitch > 1e-5 || Math.abs(ps.recoilYaw) > 1e-5) {
+          const recK = 1 - Math.exp(-dt * 8.5);
+          const recP = ps.recoilPitch * recK;
+          const recY = ps.recoilYaw * recK;
+          ps.recoilPitch -= recP;
+          ps.recoilYaw -= recY;
+          ps.pitch = clamp(ps.pitch - recP, -1.46, 1.46);
+          ps.yaw -= recY;
+          if (ps.recoilPitch < 1e-5) ps.recoilPitch = 0;
+          if (Math.abs(ps.recoilYaw) < 1e-5) ps.recoilYaw = 0;
+        }
+      }
+
+      // 2nd-order visual camera punch & landing dip springs
+      [ps.camPunchPitch, ps.camPunchVelP] = stepCamSpring(ps.camPunchPitch, ps.camPunchVelP, 260, 22, dt);
+      [ps.camPunchYaw, ps.camPunchVelY] = stepCamSpring(ps.camPunchYaw, ps.camPunchVelY, 220, 20, dt);
+      [ps.camPunchRoll, ps.camPunchVelR] = stepCamSpring(ps.camPunchRoll, ps.camPunchVelR, 190, 17, dt);
+      [ps.landDip, ps.landDipVel] = stepCamSpring(ps.landDip, ps.landDipVel, 140, 15, dt);
+
+      if (ps.timeSinceShot > 0.075) ps.bloom = Math.max(0, ps.bloom - dt * 0.068);
+      if (ps.timeSinceShot > 0.34) ps.burstCount = 0;
 
       updateMovement(dt);
       updateCamera(dt);
       syncPlayer();
       updateWeaponTimers(dt);
 
-      if (input.firing && !ps.reloading && !ps.sprinting) {
+      const canSingle = ps.fireMode !== 'single' || !ps.singleFired;
+      if (input.firing && canSingle && !ps.reloading && !ps.sprinting && ps.sprintOutTimer <= 0) {
         if (ps.mag > 0) {
           if (ps.fireCooldown <= 0) fireShot();
         } else if (ps.reserve > 0) {
@@ -1152,28 +1428,29 @@ async function boot() {
     }
 
     syncPlayer();
+    const strafe = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+    const spd = Math.hypot(ps.velX, ps.velZ);
     rig.update(dt, {
       adsTarget: ps.adsActive ? 1 : 0,
       sprinting: ps.sprinting,
-      moving: Math.hypot(ps.velX, ps.velZ) > 0.7,
-      speed: Math.hypot(ps.velX, ps.velZ),
+      moving: spd > 0.7,
+      speed: spd,
       grounded: ps.onGround,
       crouching: ps.crouching,
       alive: player.alive,
+      strafe,
     });
 
     bots.update(dt);
     if (G.mode !== 'playing') return;
-    effects.update(dt);
+    effects.update(dt, world.colliders, onShellBounce);
     world.update(worldTime, dt, camera);
 
-    const spd = Math.hypot(ps.velX, ps.velZ);
     hud.setDamageFlash(G.damageFlash);
     hud.updateVitals(player, ps, player.alive && player.hp < 100 && ps.damageAge > REGEN_DELAY);
     hud.updateShield(player.alive ? player.spawnShield : 0);
-    hud.updateWeapon(player, ps, { adsAmount: rig.adsAmount, sprinting: ps.sprinting, moving: spd > 0.7, reloadDuration: RELOAD_TIME });
-    const standings = getStandings();
-    hud.updateTimer(G.timeLeft, standings[0].kind === 'player' ? 'YOU' : standings[0].name);
+    hud.updateWeapon(player, ps, { adsAmount: rig.adsAmount, sprinting: ps.sprinting, moving: spd > 0.7, reloadDuration: ps.reloadDur });
+    hud.updateTimer(G.timeLeft, cachedLeader);
     hud.drawRadar(player, ps, bots.bots, world.colliders, worldTime);
     gradePass.uniforms.uTime.value = worldTime;
     gradePass.uniforms.uDamage.value = G.damageFlash;
@@ -1334,9 +1611,9 @@ async function boot() {
           },
           ps: {
             pos: [ps.pos.x, ps.pos.y, ps.pos.z], yaw: ps.yaw, pitch: ps.pitch, mag: ps.mag, reserve: ps.reserve,
-            reloading: ps.reloading, reloadT: ps.reloadT, fireCooldown: ps.fireCooldown, ads: rig.adsAmount,
+            reloading: ps.reloading, reloadT: ps.reloadT, reloadDur: ps.reloadDur, fireCooldown: ps.fireCooldown, ads: rig.adsAmount,
             sprinting: ps.sprinting, crouching: ps.crouching, onGround: ps.onGround, respawnTimer: ps.respawnTimer,
-            recoilPitch: ps.recoilPitch, bloom: ps.bloom,
+            recoilPitch: ps.recoilPitch, recoilYaw: ps.recoilYaw, bloom: ps.bloom, fireMode: ps.fireMode,
           },
           bots: bots.bots.map((b) => ({
             name: b.def.name, alive: b.alive, hp: b.hp, kills: b.kills, deaths: b.deaths, state: b.state,
@@ -1356,21 +1633,21 @@ async function boot() {
       endMatch,
       endMatchByTime,
       enterMenu,
-      setAim(yaw, pitch) { ps.yaw = yaw; ps.pitch = pitch; ps.recoilPitch = 0; ps.recoilYaw = 0; },
+      setAim(yaw, pitch) { ps.yaw = yaw; ps.pitch = pitch; resetRecoilState(); },
       lookAt(x, y, z) {
         const dx = x - ps.pos.x;
         const dz = z - ps.pos.z;
         const dy = y - (ps.pos.y + ps.eyeHeight);
         ps.yaw = Math.atan2(-dx, -dz);
         ps.pitch = clamp(Math.atan2(dy, Math.hypot(dx, dz)), -1.4, 1.4);
-        ps.recoilPitch = 0;
-        ps.recoilYaw = 0;
+        resetRecoilState();
         updateCamera(0.016);
       },
       teleport(x, z, yaw = null) {
         ps.pos.set(x, 0, z);
         if (yaw !== null) ps.yaw = yaw;
         ps.velX = 0; ps.velZ = 0; ps.velY = 0; ps.onGround = true;
+        ps.coyoteTimer = 0; ps.jumpBuffer = 0; ps.landDip = 0; ps.landDipVel = 0; ps.wantUncrouch = false;
         syncPlayer();
         updateCamera(0.016);
       },
@@ -1378,18 +1655,31 @@ async function boot() {
         if (G.mode !== 'playing' || !player.alive || ps.reloading) return false;
         if (ps.mag <= 0) { startReload(); return false; }
         ps.fireCooldown = 0;
+        ps.sprintOutTimer = 0;
         return fireShot();
+      },
+      setFireMode(mode) {
+        ps.fireMode = mode === 'single' ? 'single' : 'auto';
+        ps.singleFired = false;
+        rig.setFireMode(ps.fireMode);
       },
       reload: startReload,
       finishReload() { if (ps.reloading) finishReload(); },
-      setFiring(v) { input.firing = !!v; },
+      setFiring(v) { input.firing = !!v; if (!v) ps.singleFired = false; },
       setAds(v) { input.ads = !!v; },
       setKey(code, down) {
         if (down) {
           keys.add(code);
-          if (code === 'Space') ps.jumpQueued = true;
-          if (code === 'KeyC' && player.alive) ps.crouching = !ps.crouching;
+          if (code === 'Space') { ps.jumpQueued = true; ps.jumpBuffer = JUMP_BUFFER; }
+          if (code === 'KeyC' && player.alive) {
+            if (!ps.crouching) { ps.crouching = true; ps.wantUncrouch = false; }
+            else if (canStandAt(ps.pos.x, ps.pos.y, ps.pos.z, PLAYER_RADIUS, 1.72, world.colliders)) {
+              ps.crouching = false; ps.wantUncrouch = false;
+            } else ps.wantUncrouch = true;
+          }
           if (code === 'KeyR') startReload();
+          if (code === 'KeyB') toggleFireMode();
+          if (code === 'KeyF') rig.startInspect();
         } else keys.delete(code);
       },
       setDifficulty(key) {

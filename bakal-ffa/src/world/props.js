@@ -1,4 +1,4 @@
-﻿import * as THREE from 'three';
+import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { addCollider } from './common.js';
 
@@ -84,20 +84,15 @@ export function createContainerUnit(mats, colorKey) {
   rods.castShadow = false;
   unit.add(rods);
 
-  // Corrugation ribs along both long sides
-  const ribGeo = new THREE.BoxGeometry(0.108, H - 0.35, 0.07);
+  // Corrugation ribs along both long sides (merged so static batcher collapses them per color)
+  const ribParts = [];
   const ribCount = 18;
-  const ribs = new THREE.InstancedMesh(ribGeo, ribMat, ribCount * 2);
-  const dummy = new THREE.Object3D();
-  let idx = 0;
   for (const side of [-1, 1]) {
     for (let i = 0; i < ribCount; i++) {
-      dummy.position.set(-L / 2 + 0.42 + (i * (L - 0.84)) / (ribCount - 1), H / 2, side * (W / 2 + 0.018));
-      dummy.updateMatrix();
-      ribs.setMatrixAt(idx++, dummy.matrix);
+      ribParts.push(boxPart(0.108, H - 0.35, 0.07, -L / 2 + 0.42 + (i * (L - 0.84)) / (ribCount - 1), H / 2, side * (W / 2 + 0.018)));
     }
   }
-  ribs.instanceMatrix.needsUpdate = true;
+  const ribs = new THREE.Mesh(merge(ribParts), ribMat);
   ribs.castShadow = true;
   ribs.receiveShadow = true;
   unit.add(ribs);
