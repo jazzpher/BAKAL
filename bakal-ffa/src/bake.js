@@ -174,3 +174,132 @@ export function mergeTintedMeshes(root, materials, targetMaterial, skip = new Se
   root.add(mesh);
   return victims.length;
 }
+
+/**
+ * Losslessly collapse static opaque MeshBasicMaterial / MeshLambertMaterial
+ * meshes that share identical shader state and differ only by `mat.color`.
+ * Each geometry's linear `mat.color` (including HDR values when
+ * `toneMapped: false`) is baked into a vertex `color` attribute so output
+ * pixels match the unmerged scene while eliminating dozens of draw calls.
+ */
+export function mergeTintedRigidMeshes(root, skip = new Set()) {
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const relMatrix = new THREE.Matrix4();
+  const buckets = new Map();
+
+  const visit = (obj) => {
+    if (skip.has(obj)) return;
+    if (obj !== root && (obj.isMesh || obj.isInstancedMesh || obj.isSkinnedMesh || obj.isSprite || obj.isPoints || obj.isLine)) {
+      const m = obj;
+      const mat = m.material;
+      const matOk =
+        mat &&
+        !Array.isArray(mat) &&
+        mat.visible !== false &&
+        !mat.transparent &&
+        !mat.alphaMap &&
+        !mat.bumpMap &&
+        !mat.envMap &&
+        !mat.vertexColors &&
+        !mat.polygonOffset &&
+        (mat.alphaTest || 0) === 0 &&
+        mat.blending === THREE.NormalBlending &&
+        (mat.isMeshBasicMaterial ||
+          (mat.isMeshLambertMaterial && !mat.emissiveMap && mat.emissive.r === 0 && mat.emissive.g === 0 && mat.emissive.b === 0));
+      const eligible =
+        m.isMesh &&
+        !m.isInstancedMesh &&
+        !m.isSkinnedMesh &&
+        !m.userData.noBake &&
+        matOk &&
+        m.geometry &&
+        m.geometry.attributes &&
+        m.geometry.attributes.position &&
+        m.geometry.attributes.normal &&
+        m.geometry.attributes.uv &&
+        !m.geometry.attributes.color;
+      if (eligible) {
+        relMatrix.multiplyMatrices(invRoot, m.matrixWorld);
+        const key = [
+          mat.type,
+          mat.map ? mat.map.uuid : 'none',
+          m.castShadow ? 1 : 0,
+          m.receiveShadow ? 1 : 0,
+          mat.side,
+          mat.fog ? 1 : 0,
+          mat.toneMapped ? 1 : 0,
+          m.renderOrder || 0,
+          attributeSignature(m.geometry),
+          relMatrix.determinant() < 0 ? 'neg' : 'pos',
+        ].join('|');
+        let bucket = buckets.get(key);
+        if (!bucket) {
+          bucket = {
+            sampleMat: mat,
+            cast: m.castShadow,
+            receive: m.receiveShadow,
+            order: m.renderOrder || 0,
+            items: [],
+          };
+          buckets.set(key, bucket);
+        }
+        bucket.items.push({ mesh: m, mat, relMatrix: relMatrix.clone() });
+        return;
+      }
+    }
+    for (const child of obj.children.slice()) visit(child);
+  };
+  visit(root);
+
+  let merged = 0;
+  let absorbed = 0;
+  for (const bucket of buckets.values()) {
+    if (bucket.items.length <= 1) continue;
+    const geos = [];
+    for (const item of bucket.items) {
+      const g = item.mesh.geometry.index ? item.mesh.geometry.toNonIndexed() : item.mesh.geometry.clone();
+      g.applyMatrix4(item.relMatrix);
+      const count = g.attributes.position.count;
+      const colors = new Float32Array(count * 3);
+      const c = item.mat.color;
+      for (let i = 0; i < count; i++) {
+        colors[i * 3] = c.r;
+        colors[i * 3 + 1] = c.g;
+        colors[i * 3 + 2] = c.b;
+      }
+      g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      geos.push(g);
+    }
+    const geometry = mergeGeometries(geos, false);
+    if (!geometry) continue;
+    for (const item of bucket.items) {
+      if (item.mesh.parent) item.mesh.parent.remove(item.mesh);
+    }
+    geometry.computeBoundingSphere();
+    geometry.computeBoundingBox();
+    const s = bucket.sampleMat;
+    const matOpts = {
+      color: 0xffffff,
+      vertexColors: true,
+      map: s.map || null,
+      side: s.side,
+      fog: s.fog,
+      toneMapped: s.toneMapped,
+    };
+    const mergedMat = s.isMeshBasicMaterial
+      ? new THREE.MeshBasicMaterial(matOpts)
+      : new THREE.MeshLambertMaterial(matOpts);
+    const mesh = new THREE.Mesh(geometry, mergedMat);
+    mesh.castShadow = bucket.cast;
+    mesh.receiveShadow = bucket.receive;
+    mesh.renderOrder = bucket.order;
+    mesh.matrixAutoUpdate = false;
+    mesh.frustumCulled = true;
+    mesh.name = 'baked:tint';
+    root.add(mesh);
+    merged++;
+    absorbed += bucket.items.length;
+  }
+  return { merged, absorbed };
+}

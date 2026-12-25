@@ -65,18 +65,42 @@
           <div id="hitmarker" class="hitmarker"><i></i><i></i><i></i><i></i></div>
         </div>
 
+        <div id="scope-overlay" class="scope-overlay" aria-hidden="true">
+          <div class="scope-mask"></div>
+          <svg class="scope-reticle" viewBox="0 0 600 600" aria-hidden="true">
+            <circle cx="300" cy="300" r="245" fill="none" stroke="rgba(18,22,26,0.96)" stroke-width="18"/>
+            <circle cx="300" cy="300" r="236" fill="none" stroke="rgba(255,220,170,0.22)" stroke-width="1.5"/>
+            <line x1="65" y1="300" x2="294" y2="300" stroke="rgba(10,12,14,0.86)" stroke-width="1.5"/>
+            <line x1="306" y1="300" x2="535" y2="300" stroke="rgba(10,12,14,0.86)" stroke-width="1.5"/>
+            <line x1="300" y1="65" x2="300" y2="294" stroke="rgba(10,12,14,0.86)" stroke-width="1.5"/>
+            <line x1="300" y1="306" x2="300" y2="535" stroke="rgba(10,12,14,0.86)" stroke-width="1.5"/>
+            <line x1="65" y1="300" x2="180" y2="300" stroke="rgba(10,12,14,0.95)" stroke-width="4.5"/>
+            <line x1="420" y1="300" x2="535" y2="300" stroke="rgba(10,12,14,0.95)" stroke-width="4.5"/>
+            <line x1="300" y1="420" x2="300" y2="535" stroke="rgba(10,12,14,0.95)" stroke-width="4.5"/>
+            <line x1="292" y1="330" x2="308" y2="330" stroke="rgba(10,12,14,0.82)" stroke-width="1.5"/>
+            <line x1="294" y1="360" x2="306" y2="360" stroke="rgba(10,12,14,0.82)" stroke-width="1.5"/>
+            <line x1="292" y1="390" x2="308" y2="390" stroke="rgba(10,12,14,0.82)" stroke-width="1.5"/>
+            <line x1="265" y1="294" x2="265" y2="306" stroke="rgba(10,12,14,0.82)" stroke-width="1.5"/>
+            <line x1="230" y1="294" x2="230" y2="306" stroke="rgba(10,12,14,0.82)" stroke-width="1.5"/>
+            <line x1="335" y1="294" x2="335" y2="306" stroke="rgba(10,12,14,0.82)" stroke-width="1.5"/>
+            <line x1="370" y1="294" x2="370" y2="306" stroke="rgba(10,12,14,0.82)" stroke-width="1.5"/>
+            <circle cx="300" cy="300" r="2.6" fill="#ff3c26"/>
+          </svg>
+        </div>
+
         <div id="kill-banner" class="kill-banner"></div>
         <div id="streak-banner" class="streak-banner"></div>
         <div id="hint" class="hint"></div>
         <div id="spawn-shield" class="spawn-shield is-hidden">SPAWN SHIELD ACTIVE</div>
 
         <div class="hud-bottomleft">
-          <div class="weapon-mode"><span class="mode-dot"></span><span id="weapon-mode-text">AUTO</span><i>//</i><span>7.62×39</span><i>//</i><span>600 RPM</span></div>
+          <div class="weapon-mode"><span class="mode-dot"></span><span id="weapon-mode-text">AUTO</span><i>//</i><span id="hud-caliber">7.62×39</span><i>//</i><span id="hud-rpm">600 RPM</span></div>
           <div class="hud-controls">
             <span><kbd>LMB</kbd> FIRE</span>
             <span><kbd>RMB</kbd> AIM</span>
             <span><kbd>R</kbd> RELOAD</span>
             <span><kbd>B</kbd> MODE</span>
+            <span><kbd>1-5</kbd> GUNS</span>
             <span><kbd>SHIFT</kbd> SPRINT</span>
             <span><kbd>C</kbd> CROUCH</span>
             <span><kbd>SPACE</kbd> JUMP</span>
@@ -84,9 +108,16 @@
         </div>
 
         <div class="hud-bottomright">
+          <div id="weapon-slots" class="weapon-slots" aria-label="Weapon slots">
+            <span class="slot-chip is-active" data-slot="akm"><b>1</b>AKM</span>
+            <span class="slot-chip" data-slot="m416"><b>2</b>M416</span>
+            <span class="slot-chip" data-slot="mp5"><b>3</b>MP5</span>
+            <span class="slot-chip" data-slot="shotgun"><b>4</b>12G</span>
+            <span class="slot-chip" data-slot="sniper"><b>5</b>.308</span>
+          </div>
           <div class="weapon-hud">
             <div class="weapon-hud-top">
-              <div class="weapon-id"><b>KALASAG-47</b><span>7.62 ASSAULT RIFLE</span></div>
+              <div class="weapon-id"><b id="hud-weapon-name">KALASAG-47</b><span id="hud-weapon-type">7.62 ASSAULT RIFLE</span></div>
               <div class="ammo-block"><span id="ammo-mag">30</span><small>/</small><span id="ammo-reserve">150</span></div>
             </div>
             <div class="ammo-track"><div id="ammo-bar" class="ammo-fill"></div></div>
@@ -129,7 +160,7 @@
             <h1 class="logo" aria-label="BAKAL">BAKAL<span class="logo-dot">.</span></h1>
             <div class="logo-sub"><span>FFA</span> <i>//</i> FOUNDRY YARD</div>
             <p class="tagline">Tunog bakal. Walang kakampi.</p>
-            <p class="lede">Seven fighters. One rifle. No allies. Outgun everyone in the old foundry before the yard claims you.</p>
+            <p class="lede">Seven fighters. Five procedural weapons. No allies. Outgun everyone in the old foundry before the yard claims you.</p>
 
             <div class="match-facts" aria-label="Match details">
               <div><b>07</b><span>FIGHTERS</span></div>
@@ -151,12 +182,22 @@
             </div>
 
             <div class="settings-panel" aria-label="Match settings">
-              <div class="setting-row">
-                <div class="setting-label"><span>BOT SKILL</span><small>How hard they fight back</small></div>
-                <div class="segmented" id="difficulty-group" role="group" aria-label="Bot difficulty">
-                  <button type="button" data-difficulty="rookie">ROOKIE</button>
-                  <button type="button" data-difficulty="regular" class="is-active">REGULAR</button>
-                  <button type="button" data-difficulty="veteran">VETERAN</button>
+              <div class="setting-row toggles-row">
+                <div class="setting-cell">
+                  <div class="setting-label"><span>BOT SKILL</span></div>
+                  <div class="segmented" id="difficulty-group" role="group" aria-label="Bot difficulty">
+                    <button type="button" data-difficulty="rookie">ROOKIE</button>
+                    <button type="button" data-difficulty="regular" class="is-active">REGULAR</button>
+                    <button type="button" data-difficulty="veteran">VETERAN</button>
+                  </div>
+                </div>
+                <div class="setting-cell">
+                  <div class="setting-label"><span>GRAPHICS</span></div>
+                  <div class="segmented" id="graphics-group" role="group" aria-label="Graphics quality">
+                    <button type="button" data-graphics="low">LOW</button>
+                    <button type="button" data-graphics="med">MED</button>
+                    <button type="button" data-graphics="high" class="is-active">HIGH</button>
+                  </div>
                 </div>
               </div>
               <div class="setting-row sliders-row">
@@ -174,15 +215,22 @@
 
           <aside class="menu-aside">
             <div class="weapon-card">
-              <div class="weapon-card-top"><span>ISSUED WEAPON</span><span class="weapon-serial">SN 762-047</span></div>
-              <div class="weapon-name">KALASAG<span>-47</span></div>
-              <div class="weapon-type">AKM-INSPIRED ASSAULT RIFLE</div>
-              <div class="weapon-specs">
-                <div><b>7.62×39</b><span>CALIBER</span></div>
-                <div><b>600</b><span>ROUNDS / MIN</span></div>
-                <div><b>30</b><span>ROUND MAG</span></div>
+              <div class="weapon-card-top"><span>ARSENAL // 1–5</span><span class="weapon-serial" id="weapon-card-serial">SN 762-047</span></div>
+              <div class="weapon-tabs" id="weapon-selector" role="group" aria-label="Starting weapon">
+                <button type="button" data-weapon="akm" class="is-active">1 AKM</button>
+                <button type="button" data-weapon="m416">2 M416</button>
+                <button type="button" data-weapon="mp5">3 MP5</button>
+                <button type="button" data-weapon="shotgun">4 12G</button>
+                <button type="button" data-weapon="sniper">5 .308</button>
               </div>
-              <div class="weapon-note"><i></i> Full-auto. Heavy alloy report. One-hit headshots are not promised, so aim twice.</div>
+              <div class="weapon-name" id="weapon-card-name">KALASAG<span>-47</span></div>
+              <div class="weapon-type" id="weapon-card-type">AKM-INSPIRED ASSAULT RIFLE</div>
+              <div class="weapon-specs">
+                <div><b id="weapon-card-caliber">7.62×39</b><span>CALIBER</span></div>
+                <div><b id="weapon-card-rpm">600</b><span>ROUNDS / MIN</span></div>
+                <div><b id="weapon-card-mag">30</b><span>ROUND MAG</span></div>
+              </div>
+              <div class="weapon-note" id="weapon-card-note"><i></i> Full-auto 7.62 punch. Heavy alloy report and raw recoil — control the climb.</div>
             </div>
           </aside>
         </main>
@@ -211,12 +259,22 @@
           <p class="pause-copy">Catch your breath. The bots will wait, even if they would rather not.</p>
 
           <div class="pause-settings">
-            <div class="setting-row">
-              <div class="setting-label"><span>BOT SKILL</span><small>Changes apply on next match</small></div>
-              <div class="segmented" id="pause-difficulty-group" role="group" aria-label="Bot difficulty">
-                <button type="button" data-difficulty="rookie">ROOKIE</button>
-                <button type="button" data-difficulty="regular" class="is-active">REGULAR</button>
-                <button type="button" data-difficulty="veteran">VETERAN</button>
+            <div class="setting-row toggles-row">
+              <div class="setting-cell">
+                <div class="setting-label"><span>BOT SKILL</span></div>
+                <div class="segmented" id="pause-difficulty-group" role="group" aria-label="Bot difficulty">
+                  <button type="button" data-difficulty="rookie">ROOKIE</button>
+                  <button type="button" data-difficulty="regular" class="is-active">REGULAR</button>
+                  <button type="button" data-difficulty="veteran">VETERAN</button>
+                </div>
+              </div>
+              <div class="setting-cell">
+                <div class="setting-label"><span>GRAPHICS</span></div>
+                <div class="segmented" id="pause-graphics-group" role="group" aria-label="Graphics quality">
+                  <button type="button" data-graphics="low">LOW</button>
+                  <button type="button" data-graphics="med">MED</button>
+                  <button type="button" data-graphics="high" class="is-active">HIGH</button>
+                </div>
               </div>
             </div>
             <div class="setting-row sliders-row">

@@ -122,6 +122,7 @@ export class AudioEngine {
     this.shotCloseBuffers = [];
     this.shotDistBuffers = [];
     this.shellClinkBuffers = [];
+    this.weaponPools = {};
     this._closeIdx = 0;
     this._distIdx = 0;
     this._clinkIdx = 0;
@@ -175,13 +176,54 @@ export class AudioEngine {
     this.noiseBuffer = this._makeNoise(2.6, false);
     this.pinkBuffer = this._makeNoise(3.2, true);
 
-    // Pre-synthesize PUBG AKM buffers synchronously (<20 ms)
+    // Pre-synthesize PUBG AKM buffers synchronously
     this.shotCloseBuffers = [];
     for (let i = 0; i < 6; i++) this.shotCloseBuffers.push(this._synthAKMClose(1103 + i * 7919));
     this.shotDistBuffers = [];
     for (let i = 0; i < 4; i++) this.shotDistBuffers.push(this._synthAKMDistant(4201 + i * 6133));
     this.shellClinkBuffers = [];
     for (let i = 0; i < 2; i++) this.shellClinkBuffers.push(this._synthShellClink(8819 + i * 3571));
+
+    // Pre-synthesize distinct procedural pools for the remaining 4 weapons
+    this.weaponPools = {
+      akm: { close: this.shotCloseBuffers, dist: this.shotDistBuffers },
+      m416: {
+        close: Array.from({ length: 4 }, (_, i) => this._synthWeaponClose(2111 + i * 6217, {
+          dur: 0.48, fStart: 280, fEnd: 85, crackFreq: 2800, crackHP: 2200, bark1: 1180, bark2: 2450,
+          bodyGain: 0.72, barkGain: 0.92, crackGain: 0.95, tailCutoff: 1150, tailGain: 0.16, bufferPing: 1.0,
+        })),
+        dist: Array.from({ length: 2 }, (_, i) => this._synthWeaponDist(5101 + i * 4421, {
+          dur: 0.65, fStart: 220, fEnd: 88, bpFreq: 1320, tailDecay: 0.14,
+        })),
+      },
+      mp5: {
+        close: Array.from({ length: 4 }, (_, i) => this._synthWeaponClose(3313 + i * 4993, {
+          dur: 0.38, fStart: 210, fEnd: 92, crackFreq: 2100, crackHP: 1850, bark1: 960, bark2: 1950,
+          bodyGain: 0.62, barkGain: 0.76, crackGain: 0.80, tailCutoff: 1000, tailGain: 0.11, bufferPing: 0.6,
+        })),
+        dist: Array.from({ length: 2 }, (_, i) => this._synthWeaponDist(6101 + i * 3319, {
+          dur: 0.52, fStart: 190, fEnd: 96, bpFreq: 1120, tailDecay: 0.10,
+        })),
+      },
+      shotgun: {
+        close: Array.from({ length: 3 }, (_, i) => this._synthWeaponClose(7307 + i * 5413, {
+          dur: 0.72, fStart: 165, fEnd: 40, crackFreq: 1550, crackHP: 1100, bark1: 420, bark2: 880,
+          bodyGain: 1.28, barkGain: 1.15, crackGain: 0.88, tailCutoff: 760, tailGain: 0.28, bodyDecay: 0.072,
+        })),
+        dist: Array.from({ length: 2 }, (_, i) => this._synthWeaponDist(8101 + i * 3793, {
+          dur: 0.88, fStart: 145, fEnd: 48, bpFreq: 620, tailDecay: 0.22,
+        })),
+      },
+      sniper: {
+        close: Array.from({ length: 3 }, (_, i) => this._synthWeaponClose(9403 + i * 7127, {
+          dur: 0.82, fStart: 210, fEnd: 52, crackFreq: 3100, crackHP: 1950, bark1: 680, bark2: 1620,
+          bodyGain: 1.18, barkGain: 1.12, crackGain: 1.12, tailCutoff: 980, tailGain: 0.34, bodyDecay: 0.062,
+        })),
+        dist: Array.from({ length: 2 }, (_, i) => this._synthWeaponDist(9701 + i * 5519, {
+          dur: 0.95, fStart: 175, fEnd: 56, bpFreq: 860, tailDecay: 0.26,
+        })),
+      },
+    };
 
     this._startAmbient();
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
@@ -392,6 +434,105 @@ export class AudioEngine {
     return buf;
   }
 
+  _synthWeaponClose(seed, cfg) {
+    const sr = this.ctx.sampleRate;
+    const dur = cfg.dur;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rng = mulberry32(seed);
+    const p = 0.97 + rng() * 0.06;
+
+    const crackHP = new Biquad(sr, 'hp', cfg.crackHP * p, 0.7);
+    const crackBP = new Biquad(sr, 'bp', cfg.crackFreq * p, 1.05);
+    const powderLP = new Biquad(sr, 'lp', Math.max(240, cfg.fStart * 1.9) * p, 0.85);
+    const bark1 = new Biquad(sr, 'bp', cfg.bark1 * p, 1.85);
+    const bark2 = new Biquad(sr, 'bp', cfg.bark2 * p, 2.0);
+    const tailL = new Biquad(sr, 'lp', cfg.tailCutoff, 0.7);
+    const tailR = new Biquad(sr, 'lp', cfg.tailCutoff * 1.04, 0.7);
+    const mechBP = new Biquad(sr, 'bp', 2450 * p, 4.2);
+    const dcL = new Biquad(sr, 'hp', 28, 0.707);
+    const dcR = new Biquad(sr, 'hp', 28, 0.707);
+
+    const monoTail = new Float32Array(len);
+    const slapOffL = [Math.floor(0.032 * sr), Math.floor(0.072 * sr), Math.floor(0.128 * sr)];
+    const slapOffR = [Math.floor(0.038 * sr), Math.floor(0.081 * sr), Math.floor(0.141 * sr)];
+    const bodyDecay = cfg.bodyDecay || 0.036;
+    let bodyPhase = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+      const w2 = rng() * 2 - 1;
+
+      const eCrack = envAD(t, 0.0002, 0.004) + envAD(t, 0.0004, 0.012) * 0.42;
+      const crack = softClip(crackHP.process(w) * 1.2 + crackBP.process(w2) * 0.9, 2.0) * eCrack * cfg.crackGain;
+
+      const fBody = (cfg.fEnd + (cfg.fStart - cfg.fEnd) * Math.exp(-t / 0.016)) * p;
+      bodyPhase += (2 * Math.PI * fBody) / sr;
+      const eBody = envAD(t, 0.0004, bodyDecay);
+      const roar = softClip(powderLP.process(w) * 2.4, 1.8) * envAD(t, 0.0008, bodyDecay * 1.55);
+      const thump = softClip((Math.sin(bodyPhase) * 0.92 + Math.sin(bodyPhase * 2) * 0.25) * eBody + roar * 0.65, 1.4) * cfg.bodyGain;
+
+      const eBark = envAD(t - 0.001, 0.001, bodyDecay * 0.95);
+      const bark = softClip((bark1.process(w) * 2.4 + bark2.process(w2) * 2.0) * 1.4, 1.9) * eBark * cfg.barkGain;
+
+      let ping = 0;
+      if (cfg.bufferPing) {
+        const tp = t - 0.036;
+        if (tp > 0) ping = mechBP.process(w) * envAD(tp, 0.0005, 0.009) * 0.22 * cfg.bufferPing;
+      }
+
+      const dry = crack + thump + bark + ping;
+      monoTail[i] = dry * envAD(t, 0.004, dur * 0.28);
+
+      let earlyL = 0;
+      let earlyR = 0;
+      for (let s = 0; s < slapOffL.length; s++) {
+        const g = [0.24, 0.14, 0.08][s] * cfg.tailGain * 3.0;
+        if (i >= slapOffL[s]) earlyL += monoTail[i - slapOffL[s]] * g;
+        if (i >= slapOffR[s]) earlyR += monoTail[i - slapOffR[s]] * g;
+      }
+      const tailNoise = envAD(t - 0.02, 0.015, dur * 0.24) * cfg.tailGain;
+      const fade = t > dur - 0.025 ? Math.max(0, (dur - t) / 0.025) : 1;
+      outL[i] = softClip(dcL.process(dry + tailL.process(earlyL + w * tailNoise * 0.35)), 1.25) * fade;
+      outR[i] = softClip(dcR.process(dry + tailR.process(earlyR + w2 * tailNoise * 0.35)), 1.25) * fade;
+    }
+
+    sanitizeAndNormalize([outL, outR], 0.95);
+    return buf;
+  }
+
+  _synthWeaponDist(seed, cfg) {
+    const sr = this.ctx.sampleRate;
+    const dur = cfg.dur;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const out = buf.getChannelData(0);
+    const rng = mulberry32(seed);
+    const p = 0.96 + rng() * 0.08;
+    const bp = new Biquad(sr, 'bp', cfg.bpFreq * p, 0.9);
+    const lp = new Biquad(sr, 'lp', Math.min(2800, cfg.bpFreq * 2.1), 0.7);
+    const dc = new Biquad(sr, 'hp', 32, 0.707);
+    let phase = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+      const f = (cfg.fEnd + (cfg.fStart - cfg.fEnd) * Math.exp(-t / 0.022)) * p;
+      phase += (2 * Math.PI * f) / sr;
+      const body = Math.sin(phase) * envAD(t, 0.002, cfg.tailDecay * 0.38) * 0.75;
+      const pop = bp.process(w) * envAD(t, 0.001, 0.024) * 2.2;
+      const echo = lp.process(w) * envAD(t - 0.04, 0.02, cfg.tailDecay) * 0.55;
+      const fade = t > dur - 0.04 ? Math.max(0, (dur - t) / 0.04) : 1;
+      out[i] = softClip(dc.process(body + pop + echo), 1.35) * fade;
+    }
+
+    sanitizeAndNormalize([out], 0.92);
+    return buf;
+  }
+
   setVolume(v) {
     this.volume = clamp(v, 0, 1);
     if (this.master && this.ctx) {
@@ -408,6 +549,10 @@ export class AudioEngine {
   }
 
   getState() {
+    const pools = {};
+    for (const [k, v] of Object.entries(this.weaponPools)) {
+      pools[k] = { close: v.close.length, dist: v.dist.length };
+    }
     return {
       ready: !!this.ctx,
       state: this.ctx ? this.ctx.state : 'not-created',
@@ -415,6 +560,7 @@ export class AudioEngine {
       sampleRate: this.ctx ? this.ctx.sampleRate : 0,
       closeBuffers: this.shotCloseBuffers.length,
       distBuffers: this.shotDistBuffers.length,
+      weaponPools: pools,
       activeBotShots: this.activeBotShots,
     };
   }
@@ -528,14 +674,17 @@ export class AudioEngine {
    * Play one pre-synthesized PUBG-style AKM 7.62×39 report.
    * Uses 1-3 nodes total with round-robin buffer variation and voice capping.
    */
-  playShot({ position = null, listener = null, isPlayer = false, gain = 1 } = {}) {
+  playShot({ position = null, listener = null, isPlayer = false, gain = 1, weapon = 'akm' } = {}) {
     if (!this.ctx || this.ctx.state !== 'running') return;
-    if (!this.shotCloseBuffers.length || !this.shotDistBuffers.length) return;
+    const wp = this.weaponPools[weapon] || this.weaponPools.akm;
+    const closePool = wp ? wp.close : this.shotCloseBuffers;
+    const distPool = wp ? wp.dist : this.shotDistBuffers;
+    if (!closePool.length || !distPool.length) return;
     const ctx = this.ctx;
     const now = ctx.currentTime + 0.002;
 
     if (isPlayer) {
-      const buf = this.shotCloseBuffers[this._closeIdx++ % this.shotCloseBuffers.length];
+      const buf = closePool[this._closeIdx++ % closePool.length];
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.playbackRate.value = rand(0.975, 1.028);
@@ -544,7 +693,7 @@ export class AudioEngine {
       src.connect(out);
       out.connect(this.sfxBus);
 
-      const send = this._gain(0.12);
+      const send = this._gain(weapon === 'sniper' ? 0.22 : weapon === 'shotgun' ? 0.18 : 0.12);
       out.connect(send);
       send.connect(this.reverb);
 
@@ -589,7 +738,7 @@ export class AudioEngine {
     if (finalGain <= 0.002) return;
 
     const useDist = distance > 14;
-    const pool = useDist ? this.shotDistBuffers : this.shotCloseBuffers;
+    const pool = useDist ? distPool : closePool;
     const buf = useDist
       ? pool[this._distIdx++ % pool.length]
       : pool[this._closeIdx++ % pool.length];
@@ -649,6 +798,48 @@ export class AudioEngine {
     this._click(t, { freq: 1850, q: 3.4, peak: 0.28, dur: 0.028, dest: this.sfxBus });
     this._click(t + 0.018, { freq: 1120, q: 4.0, peak: 0.22, dur: 0.024, dest: this.sfxBus });
     this._tone(t + 0.016, { f0: 320, f1: 180, dur: 0.028, peak: 0.11, dest: this.sfxBus, type: 'triangle' });
+  }
+
+  playPumpRack() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime + 0.16;
+    // Slide back (chk-chk)
+    this._click(t, { freq: 1150, q: 2.2, peak: 0.34, dur: 0.055, dest: this.sfxBus });
+    this._click(t + 0.018, { freq: 620, q: 2.6, peak: 0.24, dur: 0.06, dest: this.sfxBus });
+    this._tone(t + 0.01, { f0: 190, f1: 120, dur: 0.05, peak: 0.12, dest: this.sfxBus, type: 'triangle' });
+    // Slide forward lock
+    this._click(t + 0.19, { freq: 1480, q: 2.8, peak: 0.38, dur: 0.05, dest: this.sfxBus });
+    this._click(t + 0.215, { freq: 880, q: 3.4, peak: 0.28, dur: 0.04, dest: this.sfxBus });
+    this._tone(t + 0.2, { f0: 250, f1: 140, dur: 0.045, peak: 0.14, dest: this.sfxBus, type: 'triangle' });
+  }
+
+  playBoltCycle() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime + 0.24;
+    // Lift handle
+    this._click(t, { freq: 2100, q: 4.5, peak: 0.26, dur: 0.032, dest: this.sfxBus });
+    // Pull back
+    this._click(t + 0.14, { freq: 1380, q: 3.2, peak: 0.30, dur: 0.06, dest: this.sfxBus });
+    // Push forward
+    this._click(t + 0.36, { freq: 1620, q: 3.8, peak: 0.32, dur: 0.045, dest: this.sfxBus });
+    // Lock down
+    this._click(t + 0.48, { freq: 940, q: 4.2, peak: 0.28, dur: 0.032, dest: this.sfxBus });
+    this._tone(t + 0.48, { f0: 260, f1: 150, dur: 0.035, peak: 0.12, dest: this.sfxBus, type: 'triangle' });
+  }
+
+  playShellInsert() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime + 0.005;
+    this._click(t, { freq: 1280, q: 2.8, peak: 0.28, dur: 0.042, dest: this.sfxBus });
+    this._click(t + 0.048, { freq: 2240, q: 4.8, peak: 0.22, dur: 0.022, dest: this.sfxBus });
+    this._tone(t + 0.03, { f0: 210, f1: 130, dur: 0.036, peak: 0.10, dest: this.sfxBus, type: 'sine' });
+  }
+
+  playWeaponSwap() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime + 0.004;
+    this._click(t, { freq: 720, q: 1.6, peak: 0.20, dur: 0.065, dest: this.sfxBus });
+    this._click(t + 0.09, { freq: 1650, q: 3.2, peak: 0.18, dur: 0.03, dest: this.sfxBus });
   }
 
   playShellClink(surface = 'concrete', gain = 1) {

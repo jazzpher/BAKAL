@@ -241,13 +241,18 @@ export class Effects {
     this.casingMesh.castShadow = false;
     this.casingMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.casings = [];
+    _col.setHex(0xffffff);
     for (let i = 0; i < CASING_CAP; i++) {
       this.casingMesh.setMatrixAt(i, _zeroMat);
+      this.casingMesh.setColorAt(i, _col);
       this.casings.push({
         active: false,
         resting: false,
         life: 0,
         bounces: 0,
+        scaleX: 1,
+        scaleY: 1,
+        scaleZ: 1,
         pos: new THREE.Vector3(),
         euler: new THREE.Euler(),
         vel: new THREE.Vector3(),
@@ -255,6 +260,7 @@ export class Effects {
       });
     }
     this.casingMesh.instanceMatrix.needsUpdate = true;
+    if (this.casingMesh.instanceColor) this.casingMesh.instanceColor.needsUpdate = true;
     scene.add(this.casingMesh);
     this.casingCursor = 0;
   }
@@ -377,17 +383,21 @@ export class Effects {
     }
   }
 
-  ejectShell(position, cameraQuat, inheritVel = null) {
+  ejectShell(position, cameraQuat, inheritVel = null, shellColor = 'brass') {
     const idx = this.casingCursor;
     this.casingCursor = (this.casingCursor + 1) % CASING_CAP;
     const c = this.casings[idx];
+    const isRed = shellColor === 'red';
     c.active = true;
     c.resting = false;
     c.life = 4.5;
     c.bounces = 0;
+    c.scaleX = isRed ? 1.6 : 1;
+    c.scaleY = isRed ? 1.6 : 1;
+    c.scaleZ = isRed ? 1.5 : 1;
     c.pos.copy(position);
     c.euler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-    // Throw brass up and to the right relative to the camera + inherit player momentum
+    // Throw brass/shell up and to the right relative to the camera + inherit player momentum
     _v1.set(1, 0.5, 0).applyQuaternion(cameraQuat);
     _v2.set(0, 0.2, -0.35).applyQuaternion(cameraQuat);
     c.vel.set(
@@ -397,10 +407,13 @@ export class Effects {
     );
     c.rot.set(rnd(-18, 18), rnd(-14, 14), rnd(-18, 18));
     _q.setFromEuler(c.euler);
-    _scale.set(1, 1, 1);
+    _scale.set(c.scaleX, c.scaleY, c.scaleZ);
     _m.compose(c.pos, _q, _scale);
     this.casingMesh.setMatrixAt(idx, _m);
+    _col.setHex(isRed ? 0xb8241d : 0xffffff);
+    this.casingMesh.setColorAt(idx, _col);
     this.casingMesh.instanceMatrix.needsUpdate = true;
+    if (this.casingMesh.instanceColor) this.casingMesh.instanceColor.needsUpdate = true;
   }
 
   update(dt, colliders = null, onShellBounce = null) {
@@ -503,6 +516,7 @@ export class Effects {
       }
 
       _q.setFromEuler(c.euler);
+      _scale.set(c.scaleX, c.scaleY, c.scaleZ);
       _m.compose(c.pos, _q, _scale);
       this.casingMesh.setMatrixAt(i, _m);
       casingsDirty = true;

@@ -1,4 +1,4 @@
-﻿import * as THREE from 'three';
+import * as THREE from 'three';
 import { mulberry32 } from '../textures.js';
 import { makeGlowSprite } from './common.js';
 
@@ -152,9 +152,12 @@ export function createSkyline(scene, textures) {
   const group = new THREE.Group();
   const beacons = [];
   const rng = mulberry32(8821);
+  const buildingMats = textures.buildings.map((t) => new THREE.MeshBasicMaterial({ map: t, fog: true }));
+  const roofMat = new THREE.MeshBasicMaterial({ color: 0x0c1118, fog: true });
+  const mastMat = new THREE.MeshBasicMaterial({ color: 0x0d1118, fog: true });
 
   BUILDINGS.forEach((b, i) => {
-    const mat = new THREE.MeshBasicMaterial({ map: textures.buildings[b.tex % textures.buildings.length], fog: true });
+    const mat = buildingMats[b.tex % buildingMats.length];
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), mat);
     mesh.position.set(b.x, b.h / 2, b.z);
     mesh.rotation.y = Math.atan2(-b.x, -b.z) + (rng() - 0.5) * 0.12;
@@ -162,7 +165,7 @@ export function createSkyline(scene, textures) {
 
     // Rooftop block for silhouette variety
     if (i % 2 === 0) {
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.38, 1.8 + rng() * 1.8, b.d * 0.5), new THREE.MeshBasicMaterial({ color: 0x0c1118, fog: true }));
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.38, 1.8 + rng() * 1.8, b.d * 0.5), roofMat);
       roof.position.set(b.x, b.h + 0.9, b.z);
       roof.rotation.y = mesh.rotation.y;
       group.add(roof);
@@ -170,12 +173,13 @@ export function createSkyline(scene, textures) {
 
     // Red aircraft warning lights on the taller blocks
     if (b.h >= 22) {
-      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.4, 6), new THREE.MeshBasicMaterial({ color: 0x0d1118, fog: true }));
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.4, 6), mastMat);
       mast.position.set(b.x, b.h + 2.2, b.z);
       group.add(mast);
       const beaconMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.0, 0.25, 0.14), fog: false, toneMapped: false });
       const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 6), beaconMat);
       beacon.position.set(b.x, b.h + 4.45, b.z);
+      beacon.userData.noBake = true;
       group.add(beacon);
       beacons.push({ mat: beaconMat, phase: i * 1.7, speed: 1.25 + rng() * 0.4 });
     }
@@ -205,6 +209,7 @@ export function createSkyline(scene, textures) {
     const capMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 0.3, 0.15), fog: false, toneMapped: false });
     const cap = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 6), capMat);
     cap.position.set(s.x, s.h + 0.22, s.z);
+    cap.userData.noBake = true;
     group.add(cap);
     beacons.push({ mat: capMat, phase: idx * 2.1 + 0.4, speed: 1.05 + idx * 0.2 });
 

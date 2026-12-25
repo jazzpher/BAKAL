@@ -1,11 +1,12 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createSky, createSkyline } from './world/atmosphere.js';
 import { createArenaShell } from './world/structures.js';
 import { addContainer, addCrateStack, addBarrier } from './world/props.js';
 import { addDrum, addLampPost, addFurnace, addGroundGlow } from './world/machines.js';
 import { raycastWorld, isCircleFree } from './physics.js';
 import { mulberry32 } from './textures.js';
-import { mergeRigidMeshes } from './bake.js';
+import { mergeRigidMeshes, mergeTintedRigidMeshes } from './bake.js';
 import { cheapenMaterials } from './perf.js';
 
 const FRAME_HEX = {
@@ -272,8 +273,9 @@ export function createWorld(scene, renderer, textures) {
 
   const colliders = [];
   const fires = [];
+  const groundGlows = [];
   const mats = makeMaterials(textures);
-  const ctx = { scene, textures, colliders, fires, mats };
+  const ctx = { scene, textures, colliders, fires, groundGlows, mats };
 
   const sky = createSky(scene);
   const skyline = createSkyline(scene, textures);
@@ -501,14 +503,62 @@ export function createWorld(scene, renderer, textures) {
     throw new Error(`Arena needs at least 8 clear spawn points, found ${spawnPoints.length}`);
   }
 
+  if (groundGlows.length) {
+    const glowGeos = [];
+    const tmpCol = new THREE.Color();
+    for (const gl of groundGlows) {
+      const g = new THREE.PlaneGeometry(1, 1);
+      g.rotateX(-Math.PI / 2);
+      g.scale(gl.size, 1, gl.size);
+      g.translate(gl.x, 0.025, gl.z);
+      tmpCol.set(gl.color).multiplyScalar(gl.opacity);
+      const count = g.attributes.position.count;
+      const colors = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) {
+        colors[i * 3] = tmpCol.r;
+        colors[i * 3 + 1] = tmpCol.g;
+        colors[i * 3 + 2] = tmpCol.b;
+      }
+      g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      glowGeos.push(g);
+    }
+    const glowMat = new THREE.MeshBasicMaterial({
+      map: textures.glow,
+      vertexColors: true,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const glowMesh = new THREE.Mesh(mergeGeometries(glowGeos, false), glowMat);
+    glowMesh.renderOrder = 1;
+    glowMesh.userData.noBake = true;
+    scene.add(glowMesh);
+  }
+
   // Rough yard surfaces do not need the full PBR shader: swap them for Lambert
   // twins (keeps colour maps, emissive detail and fog). Only mirror-like
   // materials such as the puddles and polished steel keep the physical shader.
   cheapenMaterials(scene, (m) => !m.transparent && (m.metalness || 0) >= 0.86);
 
-  // Batch the hundreds of static arena meshes by material. Dynamic set pieces
-  // (furnace, skyline beacons/smoke, sky dome, floating dust) stay live.
-  mergeRigidMeshes(scene, new Set([sky.sky, sky.moon, sky.moonHalo, skyline.group, furnace.group, dust]));
+  // Batch static arena, skyline, and furnace meshes by material. Only live
+  // animated meshes (molten disk, beacons marked noBake, sprites, sparks, sky
+  // dome, floating dust) stay unmerged.
+  const bakeSkip = new Set([sky.sky, sky.moon, sky.moonHalo, dust]);
+  mergeRigidMeshes(scene, bakeSkip);
+  mergeTintedRigidMeshes(scene, bakeSkip);
+
+  function setQualityPreset(preset) {
+    const isLow = preset === 'low';
+    for (const lamp of lamps) {
+      if (lamp && lamp.light) lamp.light.visible = !isLow;
+    }
+    moonLight.castShadow = !isLow;
+    dust.visible = !isLow;
+  }
 
   /* ----------------------------- Per-frame ambience ----------------------------- */
   function update(time, dt, camera = null) {
@@ -527,14 +577,17 @@ export function createWorld(scene, renderer, textures) {
         sprite.material.opacity = def.opacity * (0.88 + 0.1 * wob + 0.04 * wob2);
       }
     }
-    dust.rotation.y = time * 0.0055;
-    dust.position.y = Math.sin(time * 0.22) * 0.12;
+    if (dust.visible) {
+      dust.rotation.y = time * 0.0055;
+      dust.position.y = Math.sin(time * 0.22) * 0.12;
+    }
   }
 
   return {
     colliders,
     spawnPoints,
     update,
+    setQualityPreset,
     raycastWorld: (origin, dir, maxDist = 140) => raycastWorld(origin, dir, colliders, maxDist),
     sky: sky.sky,
     lamps,

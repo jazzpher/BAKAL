@@ -2780,3 +2780,131 @@ input[type='range']::-moz-range-thumb {
     animation: none;
   }
 }
+
+/* ============================================================
+   ARSENAL SELECTOR, GRAPHICS PRESETS & SNIPER SCOPE
+   ============================================================ */
+
+.setting-row.toggles-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  align-items: end;
+}
+
+.toggles-row .setting-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.toggles-row .segmented {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.toggles-row .segmented button {
+  padding: 6px 6px 5px;
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  text-align: center;
+}
+
+.weapon-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+  margin-top: 8px;
+  margin-bottom: 4px;
+}
+
+.weapon-tabs button {
+  padding: 4px 2px 3px;
+  border: 1px solid rgba(255, 236, 205, 0.14);
+  background: rgba(6, 9, 12, 0.65);
+  color: #9e9587;
+  font-family: var(--mono);
+  font-size: 7px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: 0.14s ease;
+  white-space: nowrap;
+}
+
+.weapon-tabs button:hover {
+  color: #ffe2ba;
+  border-color: rgba(255, 154, 60, 0.4);
+}
+
+.weapon-tabs button.is-active {
+  background: rgba(255, 154, 60, 0.22);
+  border-color: rgba(255, 154, 60, 0.72);
+  color: #ffcf94;
+}
+
+.weapon-slots {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.slot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px 2px;
+  border: 1px solid rgba(255, 236, 205, 0.14);
+  background: rgba(8, 11, 14, 0.62);
+  color: #9f9687;
+  font-family: var(--mono);
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  backdrop-filter: blur(6px);
+}
+
+.slot-chip b {
+  color: #c89b62;
+  font-size: 7.5px;
+}
+
+.slot-chip.is-active {
+  border-color: rgba(255, 154, 60, 0.78);
+  background: rgba(255, 154, 60, 0.18);
+  color: #fff0da;
+  box-shadow: 0 0 12px rgba(255, 154, 60, 0.2);
+}
+
+.slot-chip.is-active b {
+  color: #ffad52;
+}
+
+.scope-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.06s linear;
+}
+
+.scope-mask {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at center, transparent 0%, transparent min(36vh, 36vw), rgba(3, 5, 7, 0.985) min(38.5vh, 38.5vw), #020304 100%);
+}
+
+.scope-reticle {
+  position: relative;
+  width: min(88vh, 88vw);
+  height: min(88vh, 88vw);
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.65));
+}
+

@@ -19,6 +19,7 @@ import { createWorld } from './world.js';
 import { AudioEngine } from './audio.js';
 import { Effects } from './effects.js';
 import { WeaponRig } from './weapon.js';
+import { WEAPONS, WEAPON_BY_ID, DEFAULT_WEAPON_ID } from './weapons-data.js';
 import { BotManager, DIFFICULTY } from './bots.js';
 import { HUD } from './hud.js';
 import {
@@ -40,11 +41,7 @@ import {
 
 const WIN_KILLS = 20;
 const MATCH_TIME = 300;
-const RELOAD_TIME_TACTICAL = 2.05;
-const RELOAD_TIME_EMPTY = 2.45;
-const SHOT_INTERVAL = 0.1;
 const BASE_FOV = 74;
-const ADS_FOV = 54;
 const MENU_FOV = 50;
 const GRAVITY = 20.0;
 const JUMP_VEL = 7.15;
@@ -55,19 +52,22 @@ const REGEN_RATE = 16;
 const RESPAWN_TIME = 3.0;
 const SPAWN_SHIELD = 1.8;
 const SETTINGS_KEY = 'bakal-settings-v1';
+const GRAPHICS_PRESETS = new Set(['low', 'med', 'high']);
 const debugMode = new URLSearchParams(window.location.search).has('debug');
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const rand = (a, b) => a + Math.random() * (b - a);
 
-const settings = { difficulty: 'regular', sensitivity: 1, volume: 0.75 };
+const settings = { difficulty: 'regular', sensitivity: 1, volume: 0.75, graphics: '', weapon: DEFAULT_WEAPON_ID };
 try {
   const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
   if (raw && typeof raw === 'object') {
     if (DIFFICULTY[raw.difficulty]) settings.difficulty = raw.difficulty;
     if (Number.isFinite(raw.sensitivity)) settings.sensitivity = clamp(raw.sensitivity, 0.3, 2.5);
     if (Number.isFinite(raw.volume)) settings.volume = clamp(raw.volume, 0, 1);
+    if (GRAPHICS_PRESETS.has(raw.graphics)) settings.graphics = raw.graphics;
+    if (WEAPON_BY_ID[raw.weapon]) settings.weapon = raw.weapon;
   }
 } catch {
   /* storage unavailable (private mode / file policy) — defaults still work */
@@ -212,7 +212,9 @@ async function boot() {
     pos: new THREE.Vector3(0, 0, 26.6), velX: 0, velZ: 0, velY: 0, yaw: 0, pitch: 0,
     eyeHeight: 1.68, onGround: true, crouching: false, wantUncrouch: false, sprinting: false, adsActive: false, lean: 0,
     coyoteTimer: 0, jumpBuffer: 0, landDip: 0, landDipVel: 0,
-    mag: 30, reserve: 150, reloading: false, reloadT: 0, reloadDur: RELOAD_TIME_EMPTY, reloadIsEmpty: false,
+    weaponId: settings.weapon || DEFAULT_WEAPON_ID, prevWeaponId: 'm416', swapTimer: 0, shellReloadTimer: 0,
+    ammoByWeapon: {},
+    mag: 30, reserve: 150, reloading: false, reloadT: 0, reloadDur: 2.45, reloadIsEmpty: false,
     fireMode: 'auto', singleFired: false, sprintOutTimer: 0,
     fireCooldown: 0, autoReloadTimer: 0, dryCooldown: 0,
     bloom: 0, burstCount: 0, timeSinceShot: 99,
@@ -223,12 +225,34 @@ async function boot() {
     shake: 0, bobTime: 0, stepAccum: 0, deathDrop: 0, deathRoll: 0, jumpQueued: false,
   };
 
+  function getWeapon(id = ps.weaponId) {
+    return WEAPON_BY_ID[id] || WEAPON_BY_ID.akm;
+  }
+
+  function initLoadout() {
+    ps.ammoByWeapon = {};
+    for (const w of WEAPONS) {
+      ps.ammoByWeapon[w.id] = { mag: w.magSize, reserve: w.startReserve, fireMode: w.defaultMode };
+    }
+    const startId = WEAPON_BY_ID[settings.weapon] ? settings.weapon : DEFAULT_WEAPON_ID;
+    ps.weaponId = startId;
+    ps.prevWeaponId = startId === 'm416' ? 'akm' : 'm416';
+    const st = ps.ammoByWeapon[startId];
+    ps.mag = st.mag;
+    ps.reserve = st.reserve;
+    ps.fireMode = st.fireMode;
+    ps.swapTimer = 0;
+    ps.shellReloadTimer = 0;
+  }
+
   const input = { firing: false, ads: false };
   const keys = new Set();
   let menuTime = 0;
   let worldTime = 0;
   let gradePass = null;
   let composer = null;
+  let useComposer = true;
+  let lastWheelTime = 0;
   let fpsAccum = 0;
   let fpsFrames = 0;
   let cachedLeader = 'YOU';
@@ -259,11 +283,13 @@ async function boot() {
   });
 
   /* ----------------------------- Post-processing ----------------------------- */
+  if (!GRAPHICS_PRESETS.has(settings.graphics)) {
+    settings.graphics = integratedGPU ? 'med' : 'high';
+  }
   composer = new EffectComposer(renderer);
   const MAX_DPR = integratedGPU ? 1.0 : 1.5;
-  // Adaptive resolution: integrated GPUs start slightly soft and settle on the
-  // highest internal resolution that still holds a responsive frame rate.
   const quality = {
+    preset: settings.graphics,
     scale: integratedGPU ? 0.78 : 1,
     minScale: integratedGPU ? 0.5 : 0.56,
     frozen: false,
@@ -301,22 +327,85 @@ async function boot() {
     gradePass.uniforms.uBloom.value = bloomPass.enabled ? bloomPass.strength : 0;
   }
   let shadowTick = 0;
+
+  function applyGraphicsPreset(preset, { persist = false } = {}) {
+    const p = GRAPHICS_PRESETS.has(preset) ? preset : 'med';
+    settings.graphics = p;
+    quality.preset = p;
+    quality.goodWindows = 0;
+    quality.warmup = 1.2;
+    if (p === 'low') {
+      useComposer = false;
+      bloomPass.enabled = false;
+      quality.bloom = false;
+      renderer.shadowMap.enabled = false;
+      quality.scale = 0.82;
+      quality.minScale = 0.55;
+    } else if (p === 'med') {
+      useComposer = true;
+      bloomPass.enabled = true;
+      quality.bloom = true;
+      renderer.shadowMap.enabled = true;
+      quality.scale = 0.85;
+      quality.minScale = 0.55;
+      renderer.shadowMap.needsUpdate = true;
+    } else {
+      useComposer = true;
+      bloomPass.enabled = true;
+      quality.bloom = true;
+      renderer.shadowMap.enabled = true;
+      quality.scale = integratedGPU ? 0.85 : 1.0;
+      quality.minScale = 0.62;
+      renderer.shadowMap.needsUpdate = true;
+    }
+    world.setQualityPreset(p);
+    syncGradeBloom();
+    applyRenderSize();
+    if (persist) saveSettings();
+  }
+  applyGraphicsPreset(settings.graphics, { persist: false });
+
   function renderFrame(forceShadow = false) {
     syncGradeBloom();
     shadowTick++;
     // Static moon shadows: the whole yard is batched and bots use cheap blob
     // decals, so the shadow map is rendered once at startup instead of every
-    // frame. That removes a second scene pass (~140 casters) from every frame.
-    if (forceShadow || shadowTick <= 2) {
+    // frame. LOW preset disables shadows and bypasses EffectComposer completely.
+    if (renderer.shadowMap.enabled && (forceShadow || shadowTick <= 2)) {
       renderer.shadowMap.needsUpdate = true;
     }
-    composer.render();
+    if (useComposer) composer.render();
+    else renderer.render(scene, camera);
   }
 
-  /* ----------------------------- Settings UI ----------------------------- */
+  /* ----------------------------- Settings & Arsenal UI ----------------------------- */
+  function updateWeaponCardUI(id) {
+    const w = getWeapon(id);
+    document.querySelectorAll('#weapon-selector button[data-weapon]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.weapon === w.id);
+    });
+    const serial = $('weapon-card-serial');
+    const name = $('weapon-card-name');
+    const type = $('weapon-card-type');
+    const cal = $('weapon-card-caliber');
+    const rpm = $('weapon-card-rpm');
+    const mag = $('weapon-card-mag');
+    const note = $('weapon-card-note');
+    if (serial) serial.textContent = w.serial;
+    if (name) name.innerHTML = `${w.nameMain}<span>${w.nameAccent}</span>`;
+    if (type) type.textContent = w.type;
+    if (cal) cal.textContent = w.caliber;
+    if (rpm) rpm.textContent = String(w.rpm);
+    if (mag) mag.textContent = String(w.magSize);
+    if (note) note.innerHTML = `<i></i> ${w.note}`;
+  }
+
   function updateSettingsUI() {
     document.querySelectorAll('.segmented button[data-difficulty]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.difficulty === settings.difficulty);
+    });
+    document.querySelectorAll('.segmented button[data-graphics]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.graphics === settings.graphics);
     });
     const sens = settings.sensitivity;
     const sensFill = `${((sens - 0.3) / 2.2) * 100}%`;
@@ -334,6 +423,7 @@ async function boot() {
       $(labelId).textContent = `${vol}%`;
     }
     audio.setVolume(settings.volume);
+    updateWeaponCardUI(settings.weapon);
   }
 
   document.querySelectorAll('.segmented button[data-difficulty]').forEach((btn) => {
@@ -341,6 +431,29 @@ async function boot() {
       settings.difficulty = btn.dataset.difficulty;
       updateSettingsUI();
       saveSettings();
+      audio.uiClick();
+    });
+  });
+
+  document.querySelectorAll('.segmented button[data-graphics]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyGraphicsPreset(btn.dataset.graphics, { persist: true });
+      updateSettingsUI();
+      audio.uiClick();
+    });
+  });
+
+  document.querySelectorAll('#weapon-selector button[data-weapon]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.weapon;
+      if (!WEAPON_BY_ID[id]) return;
+      settings.weapon = id;
+      saveSettings();
+      updateWeaponCardUI(id);
+      if (G.mode === 'menu') {
+        rig.setWeapon(id, { instant: true });
+        rig.setShowcase(true);
+      }
       audio.uiClick();
     });
   });
@@ -427,10 +540,58 @@ async function boot() {
   });
 
   /* ----------------------------- Input ----------------------------- */
+  function switchWeapon(id, { instant = false } = {}) {
+    if (!WEAPON_BY_ID[id]) return false;
+    if (id === ps.weaponId && !instant) return false;
+    if (ps.ammoByWeapon[ps.weaponId]) {
+      ps.ammoByWeapon[ps.weaponId].mag = ps.mag;
+      ps.ammoByWeapon[ps.weaponId].reserve = ps.reserve;
+      ps.ammoByWeapon[ps.weaponId].fireMode = ps.fireMode;
+    }
+    if (id !== ps.weaponId) ps.prevWeaponId = ps.weaponId;
+    ps.weaponId = id;
+    const w = getWeapon(id);
+    if (!ps.ammoByWeapon[id]) {
+      ps.ammoByWeapon[id] = { mag: w.magSize, reserve: w.startReserve, fireMode: w.defaultMode };
+    }
+    const st = ps.ammoByWeapon[id];
+    ps.mag = st.mag;
+    ps.reserve = st.reserve;
+    ps.fireMode = st.fireMode;
+    ps.reloading = false;
+    ps.reloadT = 0;
+    ps.reloadIsEmpty = false;
+    ps.reloadDur = w.reloadTactical;
+    ps.shellReloadTimer = 0;
+    ps.autoReloadTimer = 0;
+    ps.singleFired = false;
+    ps.fireCooldown = 0;
+    input.ads = false;
+    ps.adsActive = false;
+    ps.swapTimer = instant ? 0 : 0.26;
+    resetRecoilState();
+    rig.setFireMode(ps.fireMode);
+    rig.setWeapon(id, { instant });
+    effects.setMuzzleParent(rig.viewRifle.userData.muzzle);
+    hud.setActiveWeapon(w);
+    if (!instant) {
+      audio.cancelReload();
+      audio.playWeaponSwap();
+      hud.showHint(`${w.slot} // ${w.name}`, 1.0);
+    }
+    return true;
+  }
+
   function toggleFireMode() {
     if (!player.alive || G.mode !== 'playing') return;
-    ps.fireMode = ps.fireMode === 'auto' ? 'single' : 'auto';
+    const w = getWeapon();
+    if (w.modes.length <= 1) {
+      hud.showHint(w.id === 'shotgun' ? 'PUMP-ACTION // SINGLE BLAST' : 'BOLT-ACTION // SINGLE SHOT', 1.2);
+      return;
+    }
+    ps.fireMode = ps.fireMode === w.modes[0] ? w.modes[1] : w.modes[0];
     ps.singleFired = false;
+    if (ps.ammoByWeapon[ps.weaponId]) ps.ammoByWeapon[ps.weaponId].fireMode = ps.fireMode;
     rig.setFireMode(ps.fireMode);
     audio.playFireModeSwitch();
     hud.showHint(ps.fireMode === 'auto' ? 'FIRE MODE // FULL-AUTO' : 'FIRE MODE // SINGLE', 1.2);
@@ -441,14 +602,12 @@ async function boot() {
     if (!debugMode && document.pointerLockElement !== canvas) return;
     const mx = clamp(e.movementX || 0, -260, 260);
     const my = clamp(e.movementY || 0, -260, 260);
-    const zoom = 1 - rig.adsAmount * 0.28;
+    const zoom = clamp(camera.fov / BASE_FOV, 0.36, 1.0);
     const sens = 0.00215 * settings.sensitivity * zoom;
     const dxYaw = -mx * sens;
     const dyPitch = -my * sens;
     ps.yaw += dxYaw;
     ps.pitch = clamp(ps.pitch + dyPitch, -1.46, 1.46);
-    // Smart pull-down compensation: pulling against active recoil consumes recoverable offset
-    // so releasing the trigger after manual spray control never dives into the floor.
     const downPull = -dyPitch;
     if (downPull > 0 && ps.recoilPitch > 0) {
       ps.recoilPitch = Math.max(0, ps.recoilPitch - downPull);
@@ -461,16 +620,22 @@ async function boot() {
     rig.addLook(mx, my);
   });
 
+  function canInterruptReload() {
+    if (!ps.reloading || ps.mag <= 0) return false;
+    const w = getWeapon();
+    return w.reloadType === 'shell' || ps.reloadT < ps.reloadDur * 0.65;
+  }
+
   document.addEventListener('mousedown', (e) => {
     if (G.mode !== 'playing') return;
     if (!debugMode && document.pointerLockElement !== canvas) return;
     if (debugMode && e.target && e.target.closest && e.target.closest('button, input, .overlay')) return;
     if (!player.alive) return;
     if (e.button === 0) {
-      // Tactical reload cancel: clicking LMB early when chambered mag still has ammo
-      if (ps.reloading && ps.mag > 0 && ps.reloadT < ps.reloadDur * 0.65) {
+      if (canInterruptReload()) {
         ps.reloading = false;
         ps.reloadT = 0;
+        ps.shellReloadTimer = 0;
         rig.cancelReload();
         audio.cancelReload();
       }
@@ -483,9 +648,10 @@ async function boot() {
         hud.showHint('OUT OF AMMO // NO RESERVE', 1.5, true);
       }
     } else if (e.button === 2) {
-      if (ps.reloading && ps.mag > 0 && ps.reloadT < ps.reloadDur * 0.65) {
+      if (canInterruptReload()) {
         ps.reloading = false;
         ps.reloadT = 0;
+        ps.shellReloadTimer = 0;
         rig.cancelReload();
         audio.cancelReload();
       }
@@ -501,6 +667,16 @@ async function boot() {
     if (e.button === 2) input.ads = false;
   });
   window.addEventListener('contextmenu', (e) => e.preventDefault());
+  window.addEventListener('wheel', (e) => {
+    if (G.mode !== 'playing' || !player.alive) return;
+    const now = performance.now();
+    if (now - lastWheelTime < 120) return;
+    lastWheelTime = now;
+    const curIdx = WEAPONS.findIndex((w) => w.id === ps.weaponId);
+    const dir = e.deltaY > 0 ? 1 : -1;
+    const nextIdx = (curIdx + dir + WEAPONS.length) % WEAPONS.length;
+    switchWeapon(WEAPONS[nextIdx].id);
+  }, { passive: true });
   canvas.addEventListener('click', () => {
     if (G.mode === 'playing' && !debugMode && document.pointerLockElement !== canvas) requestLock();
   });
@@ -518,7 +694,11 @@ async function boot() {
     if (e.code === 'KeyR' && player.alive) startReload();
     else if (e.code === 'KeyB' && player.alive) toggleFireMode();
     else if (e.code === 'KeyF' && player.alive) rig.startInspect();
-    else if (e.code === 'KeyC' && player.alive) {
+    else if (e.code === 'KeyQ' && player.alive) switchWeapon(ps.prevWeaponId);
+    else if (e.code.startsWith('Digit') && player.alive) {
+      const idx = parseInt(e.code.slice(5), 10) - 1;
+      if (idx >= 0 && idx < WEAPONS.length) switchWeapon(WEAPONS[idx].id);
+    } else if (e.code === 'KeyC' && player.alive) {
       if (!ps.crouching) {
         ps.crouching = true;
         ps.wantUncrouch = false;
@@ -647,23 +827,32 @@ async function boot() {
   };
 
   function startReload() {
-    if (!player.alive || ps.reloading || ps.mag >= 30 || ps.reserve <= 0 || G.mode !== 'playing') return;
+    const w = getWeapon();
+    if (!player.alive || ps.reloading || ps.mag >= w.magSize || ps.reserve <= 0 || G.mode !== 'playing') return;
     ps.reloading = true;
     ps.reloadT = 0;
+    ps.shellReloadTimer = 0;
     ps.reloadIsEmpty = ps.mag === 0;
-    ps.reloadDur = ps.reloadIsEmpty ? RELOAD_TIME_EMPTY : RELOAD_TIME_TACTICAL;
+    ps.reloadDur = w.reloadType === 'shell' ? w.shellTime : (ps.reloadIsEmpty ? w.reloadEmpty : w.reloadTactical);
     ps.autoReloadTimer = 0;
     rig.startReload(ps.reloadDur, ps.reloadIsEmpty);
-    audio.startReload(ps.reloadDur, ps.reloadIsEmpty);
+    if (w.reloadType === 'shell') audio.playShellInsert();
+    else audio.startReload(ps.reloadDur, ps.reloadIsEmpty);
   }
 
   function finishReload() {
-    const need = 30 - ps.mag;
+    const w = getWeapon();
+    const need = w.magSize - ps.mag;
     const take = Math.min(need, ps.reserve);
     ps.mag += take;
     ps.reserve -= take;
+    if (ps.ammoByWeapon[ps.weaponId]) {
+      ps.ammoByWeapon[ps.weaponId].mag = ps.mag;
+      ps.ammoByWeapon[ps.weaponId].reserve = ps.reserve;
+    }
     ps.reloading = false;
     ps.reloadT = 0;
+    ps.shellReloadTimer = 0;
     if (take > 0) hud.showHint('MAGAZINE READY // KEEP MOVING', 1.1);
     else hud.showHint('NO RESERVE AMMO', 1.4, true);
   }
@@ -672,90 +861,148 @@ async function boot() {
     if (G.mode !== 'playing' || !player.alive || ps.reloading) return false;
     if (ps.mag <= 0) return false;
 
+    const w = getWeapon();
     ps.mag--;
+    if (ps.ammoByWeapon[ps.weaponId]) ps.ammoByWeapon[ps.weaponId].mag = ps.mag;
     player.shots++;
 
-    // Fire directly along camera aim (recoil climbs ps.pitch / ps.yaw smoothly)
     const yaw = ps.yaw;
     const pitch = ps.pitch;
     const cp = Math.cos(pitch);
-    _dir.set(-Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp).normalize();
+    const baseDx = -Math.sin(yaw) * cp;
+    const baseDy = Math.sin(pitch);
+    const baseDz = -Math.cos(yaw) * cp;
     _right.set(Math.cos(yaw), 0, -Math.sin(yaw));
-    _upv.crossVectors(_right, _dir).normalize();
+    _tmp2.set(baseDx, baseDy, baseDz).normalize();
+    _upv.crossVectors(_right, _tmp2).normalize();
 
     const spd = Math.hypot(ps.velX, ps.velZ);
-    const moveSpread = clamp(spd / 5.0, 0, 1) * (ps.adsActive ? 0.0045 : 0.0145);
-    let spread = (ps.adsActive ? 0.0012 : 0.0145) + moveSpread + ps.bloom + (!ps.onGround ? 0.032 : 0);
+    const moveSpread = clamp(spd / 5.0, 0, 1) * (ps.adsActive ? w.moveSpreadAds : w.moveSpreadHip);
+    let spread = (ps.adsActive ? w.adsSpread : w.hipSpread) + moveSpread + ps.bloom + (!ps.onGround ? w.airSpread : 0);
     if (ps.crouching) spread *= 0.72;
-    const ang = rand(0, Math.PI * 2);
-    const rad = Math.sqrt(Math.random()) * Math.tan(Math.max(0.0005, spread));
-    _dir.addScaledVector(_right, Math.cos(ang) * rad).addScaledVector(_upv, Math.sin(ang) * rad).normalize();
 
+    const pellets = w.pellets || 1;
+    const pelletSpread = ps.adsActive ? (w.pelletSpreadAds || 0) : (w.pelletSpread || 0);
     _origin.copy(camera.position);
-    const worldHit = raycastWorld(_origin, _dir, world.colliders, 150, _worldHit);
-    const maxD = worldHit.hit ? worldHit.distance : 150;
-    const ch = raycastCombatants(_origin, _dir, maxD, { excludeBot: null, includePlayer: false });
     const muzzle = rig.getMuzzleWorld(_muzzlePos);
-    let endPoint;
 
-    if (ch) {
-      endPoint = ch.point;
-      if (ch.shielded) {
-        effects.hitSpark(ch.point, _dir, [0.45, 1.75, 2.6], 10);
-      } else {
-        const mult = ch.part === 'head' ? 1.72 : ch.part === 'legs' ? 0.67 : 1.0;
-        // 7.62x39 damage dropoff: full 36 up to 34 m, tapering cleanly to 31 at 62 m
-        const distT = clamp((ch.distance - 34) / 28, 0, 1);
-        const baseDmg = 36 - distT * 5;
-        const dmg = Math.round(baseDmg * mult);
-        const res = bots.damageBot(ch.bot, dmg, player, { headshot: ch.part === 'head', hitDir: _dir });
-        if (res.hit) {
-          player.hits++;
-          player.damageDealt += dmg;
-          hud.showHitmarker(ch.part === 'head', res.killed);
-          audio.hit({ headshot: ch.part === 'head', kill: res.killed });
-          effects.hitSpark(ch.point, _dir, res.killed ? [2.3, 0.58, 0.26] : [1.9, 0.42, 0.22], res.killed ? 14 : 8);
-        }
+    const botHits = new Map();
+    let tracerCount = 0;
+    let decalCount = 0;
+    let anyHit = false;
+    let anyHead = false;
+    let anyKill = false;
+    let smokeDirX = baseDx, smokeDirY = baseDy, smokeDirZ = baseDz;
+
+    for (let pi = 0; pi < pellets; pi++) {
+      const ang = rand(0, Math.PI * 2);
+      const cone = pellets > 1 ? Math.max(0.0005, spread + pelletSpread) : Math.max(0.0005, spread);
+      const rad = Math.sqrt(Math.random()) * Math.tan(cone);
+      _dir.set(baseDx, baseDy, baseDz).addScaledVector(_right, Math.cos(ang) * rad).addScaledVector(_upv, Math.sin(ang) * rad).normalize();
+      if (pi === 0) {
+        smokeDirX = _dir.x;
+        smokeDirY = _dir.y;
+        smokeDirZ = _dir.z;
       }
-    } else if (worldHit.hit) {
-      endPoint = worldHit.point;
-      effects.impact(worldHit.point, worldHit.normal, worldHit.surface);
-    } else {
-      endPoint = _tmp.copy(_origin).addScaledVector(_dir, 95);
+
+      const worldHit = raycastWorld(_origin, _dir, world.colliders, 150, _worldHit);
+      const maxD = worldHit.hit ? worldHit.distance : 150;
+      const ch = raycastCombatants(_origin, _dir, maxD, { excludeBot: null, includePlayer: false });
+      let endPoint;
+
+      if (ch) {
+        endPoint = ch.point;
+        if (ch.shielded) {
+          effects.hitSpark(ch.point, _dir, [0.45, 1.75, 2.6], pellets > 1 ? 4 : 10);
+        } else {
+          const mult = ch.part === 'head' ? w.headMult : ch.part === 'legs' ? w.legMult : 1.0;
+          const distSpan = Math.max(1, w.falloffEnd - w.falloffStart);
+          const distT = clamp((ch.distance - w.falloffStart) / distSpan, 0, 1);
+          const baseDmg = w.damage - distT * (w.damage - w.damageFar);
+          const dmg = Math.round(baseDmg * mult);
+          const prev = botHits.get(ch.bot);
+          if (prev) {
+            prev.dmg += dmg;
+            if (ch.part === 'head') prev.headshot = true;
+            prev.point.copy(ch.point);
+            prev.dir.copy(_dir);
+          } else {
+            botHits.set(ch.bot, {
+              dmg,
+              headshot: ch.part === 'head',
+              point: ch.point.clone(),
+              dir: _dir.clone(),
+            });
+          }
+        }
+      } else if (worldHit.hit) {
+        endPoint = worldHit.point;
+        if (decalCount < 4) {
+          effects.impact(worldHit.point, worldHit.normal, worldHit.surface);
+          decalCount++;
+        }
+      } else {
+        endPoint = _tmp.copy(_origin).addScaledVector(_dir, 95);
+      }
+
+      if (tracerCount < 5) {
+        effects.tracer(muzzle, endPoint);
+        tracerCount++;
+      }
     }
 
+    for (const [bot, agg] of botHits.entries()) {
+      const res = bots.damageBot(bot, agg.dmg, player, { headshot: agg.headshot, hitDir: agg.dir, weaponName: w.name });
+      if (res.hit) {
+        anyHit = true;
+        if (agg.headshot) anyHead = true;
+        if (res.killed) anyKill = true;
+        player.damageDealt += agg.dmg;
+        effects.hitSpark(agg.point, agg.dir, res.killed ? [2.3, 0.58, 0.26] : [1.9, 0.42, 0.22], res.killed ? 14 : 8);
+      }
+    }
+    if (anyHit) {
+      player.hits++;
+      hud.showHitmarker(anyHead, anyKill);
+      audio.hit({ headshot: anyHead, kill: anyKill });
+    }
+
+    _dir.set(smokeDirX, smokeDirY, smokeDirZ);
     _playerVel.set(ps.velX, ps.velY, ps.velZ);
-    effects.tracer(muzzle, endPoint);
     effects.muzzleFlash();
     effects.muzzleSmoke(muzzle, _dir);
-    effects.ejectShell(rig.getEjectWorld(_tmp2), camera.quaternion, _playerVel);
-    rig.onFire();
-    audio.playShot({ isPlayer: true });
+    effects.ejectShell(rig.getEjectWorld(_tmp2), camera.quaternion, _playerVel, w.shellColor);
+    rig.onFire(w);
+    audio.playShot({ isPlayer: true, weapon: w.id });
+    if (w.id === 'shotgun') audio.playPumpRack();
+    else if (w.id === 'sniper') audio.playBoltCycle();
 
-    // Authentic PUBG AKM recoil curve with velocity impulse climb & horizontal drift
+    // Per-weapon recoil curve with velocity impulse climb & horizontal drift
     const moveFactor = 1 + clamp(spd / 5.5, 0, 1) * 0.14;
     const stanceMul = (ps.adsActive ? 0.86 : 1.12) * (ps.crouching ? 0.72 : 1.0) * moveFactor * (!ps.onGround ? 1.32 : 1.0);
     const shotIdx = ps.burstCount;
-    const baseV = shotIdx === 0 ? 0.0205 : shotIdx < 5 ? 0.0172 : 0.0152;
+    const baseV = shotIdx === 0 ? w.recoilV[0] : shotIdx < 5 ? w.recoilV[1] : w.recoilV[2];
     const vKick = baseV * stanceMul * rand(0.9, 1.12);
     const hKick = shotIdx < 4
-      ? (0.0014 + rand(-0.0038, 0.0038)) * stanceMul
-      : (Math.sin(shotIdx * 1.15) * 0.0032 + rand(-0.0068, 0.0068)) * stanceMul;
+      ? (w.recoilH[0] + rand(-w.recoilH[1], w.recoilH[1])) * stanceMul
+      : (Math.sin(shotIdx * 1.15) * w.recoilH[2] + rand(-w.recoilH[3], w.recoilH[3])) * stanceMul;
 
     ps.recoilVelPitch += vKick * 24;
     ps.recoilVelYaw += hKick * 24;
-    ps.recoilRecoverDelay = ps.fireMode === 'single' ? 0.065 : 0.095;
+    ps.recoilRecoverDelay = (ps.fireMode === 'single' || w.modes.length <= 1) ? 0.065 : 0.095;
 
-    // Additive visual camera punch spring (does not alter raycast aim)
-    ps.camPunchVelP += vKick * 6.5;
-    ps.camPunchVelY += hKick * 4.0;
-    ps.camPunchVelR += rand(-1, 1) * 0.08 * stanceMul;
+    const cpMul = w.camPunchMul || 1.0;
+    ps.camPunchVelP += vKick * 6.5 * cpMul;
+    ps.camPunchVelY += hKick * 4.0 * cpMul;
+    ps.camPunchVelR += rand(-1, 1) * 0.08 * stanceMul * cpMul;
 
-    ps.bloom = Math.min(ps.adsActive ? 0.016 : 0.034, ps.bloom + (ps.adsActive ? 0.0016 : 0.0045));
+    const bloomAdd = ps.adsActive ? w.bloomPerShotAds : w.bloomPerShotHip;
+    const bloomCap = ps.adsActive ? w.bloomMaxAds : w.bloomMaxHip;
+    ps.bloom = Math.min(bloomCap, ps.bloom + bloomAdd);
     ps.burstCount++;
     ps.timeSinceShot = 0;
-    ps.fireCooldown = SHOT_INTERVAL;
-    if (ps.fireMode === 'single') ps.singleFired = true;
+    ps.fireCooldown = w.fireInterval;
+    if (ps.fireMode === 'single' || ps.fireMode === 'pump' || ps.fireMode === 'bolt') ps.singleFired = true;
 
     if (ps.mag === 0 && ps.reserve > 0) ps.autoReloadTimer = 0.28;
     return true;
@@ -763,7 +1010,7 @@ async function boot() {
 
   function handleBotFire(bot, origin, dir, damage, intendedTarget) {
     if (G.mode !== 'playing') return;
-    audio.playShot({ position: origin, listener: { pos: camera.position, yaw: ps.yaw }, isPlayer: false, gain: 0.92 });
+    audio.playShot({ position: origin, listener: { pos: camera.position, yaw: ps.yaw }, isPlayer: false, gain: 0.92, weapon: 'akm' });
 
     const worldHit = raycastWorld(origin, dir, world.colliders, 125, _worldHit);
     const maxD = worldHit.hit ? worldHit.distance : 125;
@@ -814,6 +1061,7 @@ async function boot() {
     player.streak = 0;
     ps.reloading = false;
     ps.reloadT = 0;
+    ps.shellReloadTimer = 0;
     ps.autoReloadTimer = 0;
     ps.respawnTimer = RESPAWN_TIME;
     ps.velX = 0;
@@ -831,6 +1079,7 @@ async function boot() {
     audio.cancelReload();
     audio.death();
     hud.crosshair.style.opacity = '0';
+    if (hud.scopeOverlay) hud.scopeOverlay.style.opacity = '0';
     hud.spawnShield.classList.add('is-hidden');
     if (killer && killer !== player) registerKill(killer, player, info);
     if (G.mode !== 'playing') return;
@@ -840,21 +1089,24 @@ async function boot() {
   function registerKill(killer, victim, info = {}) {
     const killerIsPlayer = !!killer && killer.kind === 'player';
     const victimIsPlayer = !!victim && victim.kind === 'player';
+    const w = getWeapon();
+    const bonus = w.killBonus || 30;
     if (killer && killer !== victim) {
       if (killerIsPlayer) {
         player.kills++;
         player.streak++;
         player.bestStreak = Math.max(player.bestStreak, player.streak);
         if (info.headshot) player.headshotKills++;
-        ps.reserve += 30;
+        ps.reserve += bonus;
+        if (ps.ammoByWeapon[ps.weaponId]) ps.ammoByWeapon[ps.weaponId].reserve = ps.reserve;
       } else if (killer.kind === 'bot') {
         killer.bot.kills++;
       }
     }
     if (killerIsPlayer && !victimIsPlayer) {
-      hud.showKillBanner(victim.name, !!info.headshot, player.streak, 30);
+      hud.showKillBanner(victim.name, !!info.headshot, player.streak, bonus);
       if (player.streak >= 3) hud.showStreakBanner(player.streak);
-      hud.showHint(`+30 RESERVE ROUNDS // ${player.kills} / ${WIN_KILLS} ELIMINATIONS`, 2.0);
+      hud.showHint(`+${bonus} RESERVE ROUNDS // ${player.kills} / ${WIN_KILLS} ELIMINATIONS`, 2.0);
     }
     hud.addFeed(killer, victim, info, player);
     const standings = getStandings();
@@ -916,6 +1168,7 @@ async function boot() {
 
   function respawnPlayer() {
     choosePlayerSpawn();
+    const w = getWeapon();
     ps.eyeHeight = 1.68;
     ps.crouching = false;
     ps.wantUncrouch = false;
@@ -927,12 +1180,18 @@ async function boot() {
     ps.landDipVel = 0;
     ps.reloading = false;
     ps.reloadT = 0;
-    ps.reloadDur = RELOAD_TIME_TACTICAL;
+    ps.shellReloadTimer = 0;
+    ps.swapTimer = 0;
+    ps.reloadDur = w.reloadTactical;
     ps.reloadIsEmpty = false;
     ps.singleFired = false;
     ps.sprintOutTimer = 0;
-    ps.mag = 30;
-    ps.reserve = Math.max(ps.reserve, 150);
+    ps.mag = w.magSize;
+    ps.reserve = Math.max(ps.reserve, w.startReserve);
+    if (ps.ammoByWeapon[ps.weaponId]) {
+      ps.ammoByWeapon[ps.weaponId].mag = ps.mag;
+      ps.ammoByWeapon[ps.weaponId].reserve = ps.reserve;
+    }
     ps.fireCooldown = 0;
     ps.autoReloadTimer = 0;
     resetRecoilState();
@@ -954,6 +1213,7 @@ async function boot() {
     rig.cancelReload();
     hud.hideRespawn();
     hud.crosshair.style.opacity = '';
+    if (hud.scopeOverlay) hud.scopeOverlay.style.opacity = '0';
     hud.showHint(`REDEPLOYED // SPAWN SHIELD ${SPAWN_SHIELD.toFixed(1)}s`, 2.0);
     audio.respawn();
     syncPlayer();
@@ -978,11 +1238,13 @@ async function boot() {
       alive: true, hp: 100, kills: 0, deaths: 0, streak: 0, bestStreak: 0, shots: 0, hits: 0,
       headshotKills: 0, damageDealt: 0, spawnShield: SPAWN_SHIELD, x: 0, y: 0, z: 26.6, yaw: 0, eyeHeight: 1.68,
     });
+    initLoadout();
+    const startW = getWeapon();
     Object.assign(ps, {
       velX: 0, velZ: 0, velY: 0, yaw: 0, pitch: 0, eyeHeight: 1.68, onGround: true, crouching: false, wantUncrouch: false,
       sprinting: false, adsActive: false, lean: 0, coyoteTimer: 0, jumpBuffer: 0, landDip: 0, landDipVel: 0,
-      mag: 30, reserve: 150, reloading: false, reloadT: 0, reloadDur: RELOAD_TIME_TACTICAL, reloadIsEmpty: false,
-      fireMode: 'auto', singleFired: false, sprintOutTimer: 0,
+      reloading: false, reloadT: 0, reloadDur: startW.reloadTactical, reloadIsEmpty: false,
+      singleFired: false, sprintOutTimer: 0,
       fireCooldown: 0, autoReloadTimer: 0, dryCooldown: 0,
       respawnTimer: 0, lastDamageTime: -99, damageAge: 99, shake: 0, bobTime: 0, stepAccum: 0,
       deathDrop: 0, deathRoll: 0, jumpQueued: false,
@@ -1000,15 +1262,18 @@ async function boot() {
     syncPlayer();
 
     effects.clear();
-    rig.setFireMode('auto');
+    rig.setFireMode(ps.fireMode);
+    rig.setWeapon(ps.weaponId, { instant: true });
     rig.setShowcase(false);
     rig.setVisible(true);
     rig.reset();
+    effects.setMuzzleParent(rig.viewRifle.userData.muzzle);
     camera.fov = BASE_FOV;
     camera.updateProjectionMatrix();
     updateCamera(0.016);
 
     hud.resetForMatch();
+    hud.setActiveWeapon(startW);
     hud.menu.classList.add('is-hidden');
     hud.pause.classList.add('is-hidden');
     hud.hideEnd();
@@ -1017,7 +1282,7 @@ async function boot() {
     hud.clearFeed();
     hud.updateLeaderboard(getStandings());
     hud.updateVitals(player, ps, false);
-    hud.updateWeapon(player, ps, { adsAmount: 0, sprinting: false, moving: false, reloadDuration: ps.reloadDur });
+    hud.updateWeapon(player, ps, { adsAmount: 0, sprinting: false, moving: false, reloadDuration: ps.reloadDur, weapon: startW, scopeBlend: 0 });
     hud.updateTimer(G.timeLeft, 'YOU');
     hud.showMatchStart();
     hud.showHint('FREE-FOR-ALL // FIRST TO 20 ELIMINATIONS', 3.0);
@@ -1083,6 +1348,7 @@ async function boot() {
     hud.hideHint();
     hud.hideMatchStart();
     hud.setHudVisible(false);
+    if (hud.scopeOverlay) hud.scopeOverlay.style.opacity = '0';
     rig.setVisible(false);
 
     const standings = getStandings();
@@ -1127,6 +1393,7 @@ async function boot() {
     hud.pause.classList.add('is-hidden');
     hud.hideEnd();
     hud.setHudVisible(false);
+    if (hud.scopeOverlay) hud.scopeOverlay.style.opacity = '0';
     hud.hideRespawn();
     hud.hideHint();
     hud.hideMatchStart();
@@ -1140,9 +1407,11 @@ async function boot() {
     player.spawnShield = 0;
     ps.pos.set(0, 0, 26.6);
     rig.cancelReload();
+    rig.setWeapon(settings.weapon || DEFAULT_WEAPON_ID, { instant: true });
     rig.reset();
     rig.setShowcase(true);
     rig.setVisible(true);
+    updateWeaponCardUI(settings.weapon || DEFAULT_WEAPON_ID);
     bots.setActive(false);
     bots.resetMatch();
     effects.clear();
@@ -1195,7 +1464,8 @@ async function boot() {
     if (wasSprinting && !ps.sprinting && input.firing) ps.sprintOutTimer = 0.09;
     ps.adsActive = input.ads && !ps.reloading && !ps.sprinting;
 
-    let speed = ps.crouching ? 2.65 : ps.sprinting ? 7.05 : ps.adsActive ? 3.35 : 4.95;
+    const w = getWeapon();
+    let speed = (ps.crouching ? 2.65 : ps.sprinting ? 7.05 : ps.adsActive ? 3.35 : 4.95) * (w.moveMul || 1.0);
     if (ps.reloading) speed *= 0.92;
     const tvx = wx * speed;
     const tvz = wz * speed;
@@ -1316,7 +1586,8 @@ async function boot() {
     const roll = ps.lean + ps.camPunchRoll + (Math.random() - 0.5) * 0.018 * sh + ps.deathRoll * Math.min(1, ps.deathDrop / 0.5);
     camera.rotation.set(clamp(ps.pitch + ps.camPunchPitch, -1.48, 1.48), ps.yaw + ps.camPunchYaw, roll, 'YXZ');
 
-    let targetFov = BASE_FOV + (ADS_FOV - BASE_FOV) * adsAmt + rig.sprint * 1.8;
+    const w = getWeapon();
+    let targetFov = BASE_FOV + ((w.adsFov || 54) - BASE_FOV) * adsAmt + rig.sprint * 1.8;
     if (!player.alive) targetFov = BASE_FOV;
     const nf = camera.fov + (targetFov - camera.fov) * (1 - Math.exp(-dt * 16));
     if (Math.abs(nf - camera.fov) > 0.003) {
@@ -1329,9 +1600,35 @@ async function boot() {
     if (ps.fireCooldown > 0) ps.fireCooldown -= dt;
     if (ps.dryCooldown > 0) ps.dryCooldown -= dt;
     if (ps.sprintOutTimer > 0) ps.sprintOutTimer = Math.max(0, ps.sprintOutTimer - dt);
+    if (ps.swapTimer > 0) ps.swapTimer = Math.max(0, ps.swapTimer - dt);
     if (ps.reloading) {
-      ps.reloadT += dt;
-      if (ps.reloadT >= ps.reloadDur) finishReload();
+      const w = getWeapon();
+      if (w.reloadType === 'shell') {
+        ps.shellReloadTimer += dt;
+        if (ps.shellReloadTimer >= w.shellTime) {
+          ps.shellReloadTimer -= w.shellTime;
+          if (ps.mag < w.magSize && ps.reserve > 0) {
+            ps.mag++;
+            ps.reserve--;
+            if (ps.ammoByWeapon[ps.weaponId]) {
+              ps.ammoByWeapon[ps.weaponId].mag = ps.mag;
+              ps.ammoByWeapon[ps.weaponId].reserve = ps.reserve;
+            }
+            rig.pulseShellLoad();
+            if (ps.mag < w.magSize && ps.reserve > 0) audio.playShellInsert();
+          }
+          if (ps.mag >= w.magSize || ps.reserve <= 0) {
+            ps.reloading = false;
+            ps.reloadT = 0;
+            ps.shellReloadTimer = 0;
+            rig.cancelReload();
+            hud.showHint('TUBE LOADED // READY', 1.0);
+          }
+        }
+      } else {
+        ps.reloadT += dt;
+        if (ps.reloadT >= ps.reloadDur) finishReload();
+      }
     }
     if (ps.autoReloadTimer > 0) {
       ps.autoReloadTimer -= dt;
@@ -1372,7 +1669,7 @@ async function boot() {
       }
 
       // Recover only remaining uncompensated recoil after firing stops / delay elapses
-      if (ps.recoilRecoverDelay <= 0 && (!input.firing || ps.fireMode === 'single')) {
+      if (ps.recoilRecoverDelay <= 0 && (!input.firing || ps.fireMode !== 'auto')) {
         if (ps.recoilPitch > 1e-5 || Math.abs(ps.recoilYaw) > 1e-5) {
           const recK = 1 - Math.exp(-dt * 8.5);
           const recP = ps.recoilPitch * recK;
@@ -1400,8 +1697,8 @@ async function boot() {
       syncPlayer();
       updateWeaponTimers(dt);
 
-      const canSingle = ps.fireMode !== 'single' || !ps.singleFired;
-      if (input.firing && canSingle && !ps.reloading && !ps.sprinting && ps.sprintOutTimer <= 0) {
+      const canSingle = ps.fireMode === 'auto' || !ps.singleFired;
+      if (input.firing && canSingle && !ps.reloading && !ps.sprinting && ps.sprintOutTimer <= 0 && ps.swapTimer <= 0) {
         if (ps.mag > 0) {
           if (ps.fireCooldown <= 0) fireShot();
         } else if (ps.reserve > 0) {
@@ -1449,7 +1746,14 @@ async function boot() {
     hud.setDamageFlash(G.damageFlash);
     hud.updateVitals(player, ps, player.alive && player.hp < 100 && ps.damageAge > REGEN_DELAY);
     hud.updateShield(player.alive ? player.spawnShield : 0);
-    hud.updateWeapon(player, ps, { adsAmount: rig.adsAmount, sprinting: ps.sprinting, moving: spd > 0.7, reloadDuration: ps.reloadDur });
+    hud.updateWeapon(player, ps, {
+      adsAmount: rig.adsAmount,
+      sprinting: ps.sprinting,
+      moving: spd > 0.7,
+      reloadDuration: ps.reloadDur,
+      weapon: getWeapon(),
+      scopeBlend: rig.scopeBlend,
+    });
     hud.updateTimer(G.timeLeft, cachedLeader);
     hud.drawRadar(player, ps, bots.bots, world.colliders, worldTime);
     gradePass.uniforms.uTime.value = worldTime;
@@ -1507,25 +1811,21 @@ async function boot() {
     const avg = quality.windowTime / quality.windowFrames;
     quality.windowTime = 0;
     quality.windowFrames = 0;
-    if (avg > 1 / 42) {
-      // Below ~42 fps: shrink internal resolution proportionally (0.85x keeps
-      // the steps even) until the floor, which converges in 3 windows on iGPUs.
+    const downThresh = quality.preset === 'low' ? 1 / 35 : 1 / 42;
+    if (avg > downThresh) {
       quality.goodWindows = 0;
       if (quality.scale > quality.minScale + 0.001) {
         quality.scale = Math.max(quality.minScale, quality.scale * 0.85);
         applyRenderSize();
-      } else if (bloomPass.enabled && avg > 1 / 20) {
-        // Last resort on very slow GPUs: drop the cheap bloom pass to keep the
-        // game responsive. It is only sacrificed once resolution is at the floor.
+      } else if (quality.preset !== 'low' && bloomPass.enabled && avg > 1 / 30) {
         bloomPass.enabled = false;
         quality.bloom = false;
       }
     } else if (avg < 1 / 56) {
-      // Only climb back up after four consecutive near-60 fps windows, so the
-      // resolution never visibly oscillates around the target.
       quality.goodWindows++;
-      if (quality.goodWindows >= 4 && quality.scale < 0.999) {
-        quality.scale = Math.min(1, quality.scale + 0.05);
+      const maxScale = quality.preset === 'low' ? 0.82 : quality.preset === 'med' ? 0.85 : (integratedGPU ? 0.85 : 1);
+      if (quality.goodWindows >= 4 && quality.scale < maxScale - 0.001) {
+        quality.scale = Math.min(maxScale, quality.scale + 0.05);
         quality.goodWindows = 0;
         applyRenderSize();
       }
@@ -1614,6 +1914,7 @@ async function boot() {
             reloading: ps.reloading, reloadT: ps.reloadT, reloadDur: ps.reloadDur, fireCooldown: ps.fireCooldown, ads: rig.adsAmount,
             sprinting: ps.sprinting, crouching: ps.crouching, onGround: ps.onGround, respawnTimer: ps.respawnTimer,
             recoilPitch: ps.recoilPitch, recoilYaw: ps.recoilYaw, bloom: ps.bloom, fireMode: ps.fireMode,
+            weaponId: ps.weaponId, swapTimer: ps.swapTimer, scopeBlend: rig.scopeBlend,
           },
           bots: bots.bots.map((b) => ({
             name: b.def.name, alive: b.alive, hp: b.hp, kills: b.kills, deaths: b.deaths, state: b.state,
@@ -1633,6 +1934,9 @@ async function boot() {
       endMatch,
       endMatchByTime,
       enterMenu,
+      switchWeapon(id, instant = true) { return switchWeapon(id, { instant }); },
+      setGraphics(preset) { applyGraphicsPreset(preset, { persist: true }); updateSettingsUI(); return quality.preset; },
+      getWeapons() { return WEAPONS; },
       setAim(yaw, pitch) { ps.yaw = yaw; ps.pitch = pitch; resetRecoilState(); },
       lookAt(x, y, z) {
         const dx = x - ps.pos.x;
@@ -1659,7 +1963,9 @@ async function boot() {
         return fireShot();
       },
       setFireMode(mode) {
-        ps.fireMode = mode === 'single' ? 'single' : 'auto';
+        const w = getWeapon();
+        ps.fireMode = w.modes.includes(mode) ? mode : w.defaultMode;
+        if (ps.ammoByWeapon[ps.weaponId]) ps.ammoByWeapon[ps.weaponId].fireMode = ps.fireMode;
         ps.singleFired = false;
         rig.setFireMode(ps.fireMode);
       },
@@ -1680,6 +1986,14 @@ async function boot() {
           if (code === 'KeyR') startReload();
           if (code === 'KeyB') toggleFireMode();
           if (code === 'KeyF') rig.startInspect();
+          if (G.mode === 'playing' && player.alive) {
+            if (/^Digit[1-5]$/.test(code)) {
+              const idx = Number(code.slice(5)) - 1;
+              if (WEAPONS[idx]) switchWeapon(WEAPONS[idx].id);
+            } else if (code === 'KeyQ') {
+              switchWeapon(ps.prevWeaponId);
+            }
+          }
         } else keys.delete(code);
       },
       setDifficulty(key) {
@@ -1745,6 +2059,8 @@ async function boot() {
       },
       getQuality() {
         return {
+          preset: quality.preset,
+          useComposer,
           scale: quality.scale,
           pixelRatio: effectivePixelRatio(),
           bloom: bloomPass.enabled,

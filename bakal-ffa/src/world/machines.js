@@ -1,4 +1,4 @@
-﻿import * as THREE from 'three';
+import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { cylinderBetween, addCollider, makeGlowSprite } from './common.js';
 import { mulberry32 } from '../textures.js';
@@ -121,6 +121,10 @@ export function addLampPost(ctx, x, z, withLight = true) {
 /* Warm additive pool on the ground. Fakes the bounce of a lamp or fire barrel
    without adding a real dynamic light to every lit pixel in the scene. */
 export function addGroundGlow(ctx, x, z, size, color = 0xff9a4a, opacity = 0.28) {
+  if (ctx.groundGlows) {
+    ctx.groundGlows.push({ x, z, size, color, opacity });
+    return null;
+  }
   const mat = new THREE.MeshBasicMaterial({
     map: ctx.textures.glow,
     color,
@@ -246,18 +250,25 @@ export function addFurnace(ctx) {
   rings.receiveShadow = true;
   group.add(rings);
 
-  // Vertical ribs around the shell
+  // Vertical ribs around the shell (merged static geometry so they batch with plinth/rings/ladder)
   const ribCount = 12;
-  const ribs = new THREE.InstancedMesh(new THREE.BoxGeometry(0.16, 2.78, 0.18), ctx.mats.furnaceRib, ribCount);
-  const dummy = new THREE.Object3D();
+  const ribGeos = [];
+  const ribMat4 = new THREE.Matrix4();
+  const ribPos = new THREE.Vector3();
+  const ribQuat = new THREE.Quaternion();
+  const ribScale = new THREE.Vector3(1, 1, 1);
+  const ribEuler = new THREE.Euler();
   for (let i = 0; i < ribCount; i++) {
     const a = (i / ribCount) * Math.PI * 2 + Math.PI / 12;
-    dummy.position.set(Math.cos(a) * 2.315, 1.44, Math.sin(a) * 2.315);
-    dummy.rotation.set(0, Math.PI / 2 - a, 0);
-    dummy.updateMatrix();
-    ribs.setMatrixAt(i, dummy.matrix);
+    const g = new THREE.BoxGeometry(0.16, 2.78, 0.18);
+    ribPos.set(Math.cos(a) * 2.315, 1.44, Math.sin(a) * 2.315);
+    ribEuler.set(0, Math.PI / 2 - a, 0);
+    ribQuat.setFromEuler(ribEuler);
+    ribMat4.compose(ribPos, ribQuat, ribScale);
+    g.applyMatrix4(ribMat4);
+    ribGeos.push(g);
   }
-  ribs.instanceMatrix.needsUpdate = true;
+  const ribs = new THREE.Mesh(mergeGeometries(ribGeos, false), ctx.mats.furnaceRib);
   ribs.castShadow = true;
   ribs.receiveShadow = true;
   group.add(ribs);
@@ -271,11 +282,12 @@ export function addFurnace(ctx) {
     group.add(vent);
   }
 
-  // Molten metal surface
+  // Molten metal surface (rotating — stays excluded from static batching)
   const molten = new THREE.Mesh(new THREE.CircleGeometry(1.98, 36), ctx.mats.molten);
   molten.rotation.x = -Math.PI / 2;
   molten.rotation.z = 0.7;
   molten.position.y = 2.83;
+  molten.userData.noBake = true;
   group.add(molten);
 
   // Exhaust stacks

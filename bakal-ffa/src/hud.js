@@ -42,6 +42,12 @@ export class HUD {
     this.hint = $('hint');
     this.spawnShield = $('spawn-shield');
     this.weaponMode = $('weapon-mode-text');
+    this.hudCaliber = $('hud-caliber');
+    this.hudRpm = $('hud-rpm');
+    this.hudWeaponName = $('hud-weapon-name');
+    this.hudWeaponType = $('hud-weapon-type');
+    this.weaponSlots = Array.from(document.querySelectorAll('#weapon-slots .slot-chip'));
+    this.scopeOverlay = $('scope-overlay');
     this.ammoMag = $('ammo-mag');
     this.ammoReserve = $('ammo-reserve');
     this.ammoBar = $('ammo-bar');
@@ -155,10 +161,26 @@ export class HUD {
     this.respawnOverlay.classList.add('is-hidden');
     this.lowHealth.classList.remove('is-active');
     this.damageFlash.style.opacity = '0';
+    if (this.scopeOverlay) this.scopeOverlay.style.opacity = '0';
     this.hideHint();
     this.spawnShield.classList.add('is-hidden');
     this._cache = {};
     this._radarTime = -1;
+  }
+
+  setActiveWeapon(weapon) {
+    if (!weapon) return;
+    if (this.hudWeaponName) this.hudWeaponName.textContent = weapon.name;
+    if (this.hudWeaponType) this.hudWeaponType.textContent = weapon.type;
+    if (this.hudCaliber) this.hudCaliber.textContent = weapon.caliber;
+    if (this.hudRpm) this.hudRpm.textContent = `${weapon.rpm} RPM`;
+    for (const chip of this.weaponSlots) {
+      chip.classList.toggle('is-active', chip.dataset.slot === weapon.id);
+    }
+    this._cache.mag = -1;
+    this._cache.reserve = -1;
+    this._cache.mode = '';
+    this._cache.reloadStatus = '';
   }
 
   showMatchStart() {
@@ -266,13 +288,15 @@ export class HUD {
     }
   }
 
-  updateWeapon(player, ps, { adsAmount, sprinting, moving, reloadDuration }) {
+  updateWeapon(player, ps, { adsAmount, sprinting, moving, reloadDuration, weapon = null, scopeBlend = 0 }) {
+    const magSize = weapon ? weapon.magSize : 30;
+    const lowThresh = Math.max(1, Math.ceil(magSize * 0.2));
     if (this._cache.mag !== ps.mag) {
       this._cache.mag = ps.mag;
       this.ammoMag.textContent = ps.mag;
-      this.ammoBar.style.width = `${clamp((ps.mag / 30) * 100, 0, 100)}%`;
-      this.ammoBlock.classList.toggle('is-low', ps.mag <= 6);
-      this.ammoBar.classList.toggle('is-low', ps.mag <= 6);
+      this.ammoBar.style.width = `${clamp((ps.mag / magSize) * 100, 0, 100)}%`;
+      this.ammoBlock.classList.toggle('is-low', ps.mag <= lowThresh);
+      this.ammoBar.classList.toggle('is-low', ps.mag <= lowThresh);
     }
     if (this._cache.reserve !== ps.reserve) {
       this._cache.reserve = ps.reserve;
@@ -281,13 +305,17 @@ export class HUD {
     let status = 'MAGAZINE READY';
     let cls = '';
     if (ps.reloading) {
-      const pct = clamp(1 - ps.reloadT / Math.max(0.1, reloadDuration), 0, 1);
-      status = `RELOADING // ${Math.round(pct * 100)}%`;
+      if (weapon && weapon.reloadType === 'shell') {
+        status = `LOADING // ${ps.mag}/${magSize}`;
+      } else {
+        const pct = clamp(1 - ps.reloadT / Math.max(0.1, reloadDuration), 0, 1);
+        status = `RELOADING // ${Math.round(pct * 100)}%`;
+      }
       cls = 'is-reloading';
     } else if (ps.mag === 0) {
-      status = ps.reserve > 0 ? 'MAGAZINE EMPTY // PRESS R' : 'NO RESERVE AMMO';
+      status = ps.reserve > 0 ? 'EMPTY // PRESS R' : 'NO RESERVE AMMO';
       cls = 'is-empty';
-    } else if (ps.mag <= 6) {
+    } else if (ps.mag <= lowThresh) {
       status = 'LOW AMMO // PRESS R TO RELOAD';
       cls = 'is-empty';
     }
@@ -302,7 +330,10 @@ export class HUD {
       this._cache.acc = accText;
       this.accuracyValue.textContent = accText;
     }
-    const baseMode = ps.fireMode === 'single' ? 'SINGLE' : 'AUTO';
+    let baseMode = 'AUTO';
+    if (ps.fireMode === 'single') baseMode = 'SINGLE';
+    else if (ps.fireMode === 'pump') baseMode = 'PUMP';
+    else if (ps.fireMode === 'bolt') baseMode = 'BOLT';
     let mode = baseMode;
     if (ps.reloading) mode = 'RELOAD';
     else if (sprinting) mode = 'SPRINT';
@@ -328,6 +359,17 @@ export class HUD {
     this.crosshair.classList.toggle('is-ads', adsAmount > 0.55);
     this.crosshair.classList.toggle('is-sprint', sprinting);
     this.crosshair.classList.toggle('is-reloading', ps.reloading);
+
+    // Optical scope overlay for sniper ADS
+    const sb = clamp(scopeBlend || 0, 0, 1);
+    const sbStr = sb > 0.01 ? sb.toFixed(2) : '0';
+    if (this._cache.scope !== sbStr) {
+      this._cache.scope = sbStr;
+      if (this.scopeOverlay) this.scopeOverlay.style.opacity = sbStr;
+    }
+    if (player.alive) {
+      this.crosshair.style.opacity = sb > 0.25 ? '0' : '';
+    }
   }
 
   /* ----------------------------- Standings ----------------------------- */
@@ -366,7 +408,8 @@ export class HUD {
     if (victim) item.style.setProperty('--v', victim.color);
     const kName = killer ? (kIsYou ? 'YOU' : killer.name) : 'THE YARD';
     const vName = victim ? (vIsYou ? 'YOU' : victim.name) : '—';
-    item.innerHTML = `<span class="feed-killer">${kName}</span><span class="feed-icon">${RIFLE_ICON}</span><span class="feed-victim">${vName}</span><span class="feed-gun">${info.headshot ? 'HEADSHOT' : info.botKill ? 'KALASAG-47' : 'KALASAG-47'}</span>`;
+    const gunLabel = info.headshot ? 'HEADSHOT' : (info.weaponName || 'KALASAG-47');
+    item.innerHTML = `<span class="feed-killer">${kName}</span><span class="feed-icon">${RIFLE_ICON}</span><span class="feed-victim">${vName}</span><span class="feed-gun">${gunLabel}</span>`;
     this.killfeed.appendChild(item);
     while (this.killfeed.children.length > 5) this.killfeed.firstElementChild.remove();
     setTimeout(() => item.isConnected && item.classList.add('is-fade'), 6000);

@@ -1,4 +1,5 @@
-﻿import * as THREE from 'three';
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { addCollider, cylinderBetween, makeGlowSprite } from './common.js';
 import { mulberry32 } from '../textures.js';
 
@@ -211,30 +212,22 @@ export function createArenaShell(ctx) {
   addCable(ctx, [27.25, 6.38, -27.25], [12.8, 9.7, -32.25], 1.25, 0.028);
   addCable(ctx, [27.05, 6.26, -27.1], [13.6, 9.35, -32.25], 1.75, 0.022);
 
-  /* ----------------------------- Painted markings ----------------------------- */
+  /* ----------------------------- Painted markings (merged) ----------------------------- */
+  const yellowGeos = [];
   // Segmented safety ring around the cauldron
   for (let i = 0; i < 4; i++) {
-    const ring = new THREE.Mesh(new THREE.RingGeometry(3.08, 3.23, 18, 1, i * (Math.PI / 2) + 0.1, Math.PI / 2 - 0.2), mats.paintYellow);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.02;
-    scene.add(ring);
-  }
-
-  // Crosswalk from the south gate to the cauldron
-  for (let i = 0; i < 6; i++) {
-    const stripe = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 0.34), mats.paintWhite);
-    stripe.rotation.x = -Math.PI / 2;
-    stripe.position.set(0, 0.018, 22.1 + i * 0.82);
-    scene.add(stripe);
+    const g = new THREE.RingGeometry(3.08, 3.23, 18, 1, i * (Math.PI / 2) + 0.1, Math.PI / 2 - 0.2);
+    g.rotateX(-Math.PI / 2);
+    g.translate(0, 0.02, 0);
+    yellowGeos.push(g);
   }
   // Worn lane edges
   for (const lx of [-2.3, 2.3]) {
-    const lane = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 17.6), mats.paintYellow);
-    lane.rotation.x = -Math.PI / 2;
-    lane.position.set(lx, 0.017, 17.7);
-    scene.add(lane);
+    const g = new THREE.PlaneGeometry(0.11, 17.6);
+    g.rotateX(-Math.PI / 2);
+    g.translate(lx, 0.017, 17.7);
+    yellowGeos.push(g);
   }
-
   // Worn hazard brackets around each corner lamp base
   for (const [px, pz] of [
     [-28, -28],
@@ -242,13 +235,28 @@ export function createArenaShell(ctx) {
     [-28, 28],
     [28, 28],
   ]) {
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.74, 20), mats.paintYellow);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.set(px, 0.018, pz);
-    scene.add(ring);
+    const g = new THREE.RingGeometry(0.62, 0.74, 20);
+    g.rotateX(-Math.PI / 2);
+    g.translate(px, 0.018, pz);
+    yellowGeos.push(g);
   }
+  const yellowMesh = new THREE.Mesh(mergeGeometries(yellowGeos, false), mats.paintYellow);
+  yellowMesh.userData.noBake = true;
+  scene.add(yellowMesh);
 
-  /* ----------------------------- Puddles ----------------------------- */
+  // Crosswalk from the south gate to the cauldron
+  const whiteGeos = [];
+  for (let i = 0; i < 6; i++) {
+    const g = new THREE.PlaneGeometry(3.2, 0.34);
+    g.rotateX(-Math.PI / 2);
+    g.translate(0, 0.018, 22.1 + i * 0.82);
+    whiteGeos.push(g);
+  }
+  const whiteMesh = new THREE.Mesh(mergeGeometries(whiteGeos, false), mats.paintWhite);
+  whiteMesh.userData.noBake = true;
+  scene.add(whiteMesh);
+
+  /* ----------------------------- Puddles (merged) ----------------------------- */
   const puddles = [
     [-5.4, 14.0, 2.5, 1.2, 0.4],
     [7.4, -12.7, 2.0, 0.95, 0.9],
@@ -259,13 +267,16 @@ export function createArenaShell(ctx) {
     [13.4, 21.6, 2.1, 0.95, 1.4],
     [-1.6, -14.6, 1.7, 0.8, 0.6],
   ];
-  for (const [px, pz, sx, sz, rot] of puddles) {
-    const puddle = new THREE.Mesh(new THREE.CircleGeometry(1, 26), mats.puddle);
-    puddle.rotation.x = -Math.PI / 2;
-    puddle.rotation.z = rot;
-    puddle.scale.set(sx, sz, 1);
-    puddle.position.set(px, 0.015, pz);
-    puddle.renderOrder = 1;
-    scene.add(puddle);
-  }
+  const puddleGeos = puddles.map(([px, pz, sx, sz, rot]) => {
+    const g = new THREE.CircleGeometry(1, 26);
+    g.rotateX(-Math.PI / 2);
+    g.scale(sx, 1, sz);
+    g.rotateY(rot);
+    g.translate(px, 0.015, pz);
+    return g;
+  });
+  const puddleMesh = new THREE.Mesh(mergeGeometries(puddleGeos, false), mats.puddle);
+  puddleMesh.renderOrder = 1;
+  puddleMesh.userData.noBake = true;
+  scene.add(puddleMesh);
 }

@@ -270,7 +270,7 @@ export class BotManager {
    * Apply damage from any source. Returns { hit, killed, hp }.
    * attacker is a combatant ({ kind: 'player' }) or { kind: 'bot', bot }.
    */
-  damageBot(bot, amount, attacker = null, { headshot = false, hitDir = null } = {}) {
+  damageBot(bot, amount, attacker = null, { headshot = false, hitDir = null, weaponName = null } = {}) {
     if (!bot.alive) return { hit: false, killed: false, hp: 0 };
     if (bot.spawnShield > 0) return { hit: false, killed: false, hp: bot.hp, shielded: true };
     bot.hp = Math.max(0, bot.hp - amount);
@@ -312,7 +312,7 @@ export class BotManager {
       bot.flashTimer = 0;
       bot.model.flash.visible = false;
       bot.tagEl.classList.remove('is-visible', 'is-hit');
-      if (this.ctx.onBotDeath) this.ctx.onBotDeath(bot, attacker, { headshot });
+      if (this.ctx.onBotDeath) this.ctx.onBotDeath(bot, attacker, { headshot, weaponName });
       return { hit: true, killed: true, hp: 0 };
     }
     return { hit: true, killed: false, hp: bot.hp };
