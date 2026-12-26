@@ -127,6 +127,24 @@ export class AudioEngine {
     this._distIdx = 0;
     this._clinkIdx = 0;
     this._lastClinkTime = 0;
+    this.explosionBuffers = [];
+    this.grenadeThrowBuffers = [];
+    this.grenadeBounceBuffers = [];
+    this.pickupBuffers = {};
+    this.armorBreakBuffer = null;
+    this.slideBuffers = [];
+    this.streakBuffers = [];
+    this.whizBuffers = [];
+    this._explosionIdx = 0;
+    this._throwIdx = 0;
+    this._bounceIdx = 0;
+    this._slideIdx = 0;
+    this._whizIdx = 0;
+    this._lastGrenadeBounceTime = 0;
+    this._lastSlideTime = 0;
+    this._lastWhizTime = 0;
+    this.activeExplosions = 0;
+    this.activeWhizzes = 0;
   }
 
   init() {
@@ -224,6 +242,27 @@ export class AudioEngine {
         })),
       },
     };
+
+    // Pre-synthesize AAA combat tactical SFX buffers synchronously (clean, finite, peak <= 0.96)
+    this.explosionBuffers = [];
+    for (let i = 0; i < 2; i++) this.explosionBuffers.push(this._synthExplosion(12347 + i * 8191));
+    this.grenadeThrowBuffers = [this._synthGrenadeThrow(15401)];
+    this.grenadeBounceBuffers = [];
+    for (let i = 0; i < 2; i++) this.grenadeBounceBuffers.push(this._synthGrenadeBounce(18211 + i * 5387));
+    this.pickupBuffers = {
+      health: this._synthPickup(21011, 'health'),
+      armor: this._synthPickup(22109, 'armor'),
+      ammo: this._synthPickup(23201, 'ammo'),
+      drop: this._synthPickup(24317, 'drop'),
+    };
+    this.armorBreakBuffer = this._synthArmorBreak(26713);
+    this.slideBuffers = [this._synthSlide(28909)];
+    this.streakBuffers = [
+      this._synthStreak(31219, false),
+      this._synthStreak(35729, true),
+    ];
+    this.whizBuffers = [];
+    for (let i = 0; i < 2; i++) this.whizBuffers.push(this._synthBulletWhiz(38431 + i * 4951));
 
     this._startAmbient();
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
@@ -533,6 +572,640 @@ export class AudioEngine {
     return buf;
   }
 
+  /* ----------------------- Procedural Combat Tactical SFX DSP ----------------------- */
+
+  _synthExplosion(seed) {
+    const sr = this.ctx.sampleRate;
+    const dur = 1.35;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rng = mulberry32(seed);
+    const p = 0.95 + rng() * 0.1;
+
+    // Layer 1: Supersonic blast shock-front crack
+    const snapHP = new Biquad(sr, 'hp', 1950 * p, 0.72);
+    const snapBP = new Biquad(sr, 'bp', 3150 * p, 0.95);
+    // Layer 2: Sub-bass pressure rumble (35-110 Hz)
+    const subLP = new Biquad(sr, 'lp', 125 * p, 0.85);
+    const subHP = new Biquad(sr, 'hp', 34, 0.707);
+    // Layer 3: Mid-range concussive blast & fireball roar
+    const blastBP1 = new Biquad(sr, 'bp', 285 * p, 0.85);
+    const blastBP2 = new Biquad(sr, 'bp', 730 * p, 1.05);
+    const blastBP3 = new Biquad(sr, 'bp', 1520 * p, 1.15);
+    const roarLP = new Biquad(sr, 'lp', 580 * p, 0.72);
+    // Foundry wall reflections & DC blockers
+    const reflL = new Biquad(sr, 'lp', 1120, 0.7);
+    const reflR = new Biquad(sr, 'lp', 1060, 0.7);
+    const dcL = new Biquad(sr, 'hp', 24, 0.707);
+    const dcR = new Biquad(sr, 'hp', 24, 0.707);
+
+    const monoCore = new Float32Array(len);
+    const slapTimes = [0.042, 0.094, 0.168, 0.268];
+    const slapGains = [0.28, 0.19, 0.12, 0.07];
+    const slapOffL = slapTimes.map((s) => Math.floor((s + (rng() - 0.5) * 0.008) * sr));
+    const slapOffR = slapTimes.map((s) => Math.floor((s + 0.006 + (rng() - 0.5) * 0.009) * sr));
+
+    let subPhase1 = 0;
+    let subPhase2 = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+      const w2 = rng() * 2 - 1;
+
+      // 1. Sharp shock-front snap (decayed below -80 dB by 0.22s)
+      let snap = 0;
+      if (t < 0.22) {
+        const eSnap = envAD(t, 0.0002, 0.0085) * 1.2 + envAD(t - 0.003, 0.0008, 0.028) * 0.52;
+        snap = softClip(snapHP.process(w) * 1.3 + snapBP.process(w2) * 0.95, 2.2) * eSnap * 0.78;
+      }
+
+      // 2. Layered sub-bass pressure wave (35-110 Hz)
+      const fSub1 = (38 + 72 * Math.exp(-t / 0.052)) * p;
+      const fSub2 = (35 + 34 * Math.exp(-t / 0.115)) * p;
+      subPhase1 += (2 * Math.PI * fSub1) / sr;
+      subPhase2 += (2 * Math.PI * fSub2) / sr;
+      const eSub = envAD(t, 0.0018, 0.31);
+      const subTone = (Math.sin(subPhase1) * 0.88 + Math.sin(subPhase2) * 0.52 + Math.sin(subPhase1 * 2) * 0.22) * eSub;
+      const subNoise = subLP.process(subHP.process(w)) * envAD(t, 0.004, 0.38) * 2.6;
+      const pressure = softClip(subTone * 1.15 + subNoise * 0.65, 1.45) * 1.05;
+
+      // 3. Mid-range concussive blast crack + fireball roar
+      let concuss = 0;
+      if (t < 0.85) {
+        const eBlast = envAD(t, 0.0007, 0.14);
+        const blastRaw = blastBP1.process(w) * 2.5 + blastBP2.process(w2) * 2.1 + blastBP3.process(w) * 1.5;
+        concuss = softClip(blastRaw * 1.45, 2.15) * eBlast * 0.92;
+      }
+      const eRoar = envAD(t - 0.008, 0.014, 0.34);
+      const roar = softClip(roarLP.process(w * 0.6 + w2 * 0.4) * 2.4, 1.7) * eRoar * 0.62;
+
+      const core = snap + pressure + concuss + roar;
+      monoCore[i] = core;
+
+      let earlyL = 0;
+      let earlyR = 0;
+      for (let k = 0; k < slapTimes.length; k++) {
+        const il = i - slapOffL[k];
+        if (il >= 0) earlyL += monoCore[il] * slapGains[k];
+        const ir = i - slapOffR[k];
+        if (ir >= 0) earlyR += monoCore[ir] * slapGains[k];
+      }
+
+      const width = (rng() - 0.5) * 0.045 * eRoar;
+      outL[i] = core + reflL.process(earlyL) * 0.72 + width;
+      outR[i] = core + reflR.process(earlyR) * 0.72 - width;
+    }
+
+    // 4. Metallic foundry debris & shrapnel scatter tail (0.13s - 1.24s)
+    const debrisCount = 14;
+    for (let d = 0; d < debrisCount; d++) {
+      const startSec = 0.13 + Math.pow(rng(), 1.35) * 0.98;
+      const startIdx = Math.floor(startSec * sr);
+      const decay = 0.016 + rng() * 0.04;
+      const hitDur = Math.min(len - startIdx, Math.floor((decay * 4.5 + 0.014) * sr));
+      if (hitDur <= 16) continue;
+      const f1 = (1350 + rng() * 2650) * p;
+      const f2 = f1 * (1.48 + rng() * 0.68);
+      const pan = rng() * 2 - 1;
+      const amp = (0.13 + rng() * 0.14) * Math.max(0.32, 1 - startSec * 0.48);
+      const ampL = amp * Math.cos((pan + 1) * Math.PI * 0.25);
+      const ampR = amp * Math.sin((pan + 1) * Math.PI * 0.25);
+      const bp = new Biquad(sr, 'bp', f1 * 1.15, 3.2);
+      for (let j = 0; j < hitDur; j++) {
+        const td = j / sr;
+        const e = envAD(td, 0.00035, decay);
+        const ping =
+          Math.sin(2 * Math.PI * f1 * td) * e * 0.48 +
+          Math.sin(2 * Math.PI * f2 * td) * envAD(td, 0.0003, decay * 0.62) * 0.34 +
+          bp.process(rng() * 2 - 1) * envAD(td, 0.0002, 0.004) * 0.65;
+        const idx = startIdx + j;
+        outL[idx] += ping * ampL;
+        outR[idx] += ping * ampR;
+      }
+    }
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const fade = t > dur - 0.11 ? Math.max(0, (dur - t) / 0.11) : 1;
+      outL[i] = dcL.process(softClip(outL[i], 1.32)) * fade;
+      outR[i] = dcR.process(softClip(outR[i], 1.32)) * fade;
+    }
+
+    sanitizeAndNormalize([outL, outR], 0.95);
+    return buf;
+  }
+
+  _synthGrenadeThrow(seed) {
+    const sr = this.ctx.sampleRate;
+    const dur = 0.36;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const out = buf.getChannelData(0);
+    const rng = mulberry32(seed);
+    const p = 0.96 + rng() * 0.08;
+
+    const pinBP = new Biquad(sr, 'bp', 3550 * p, 3.6);
+    const detentBP = new Biquad(sr, 'bp', 2150 * p, 4.2);
+    const clothBP = new Biquad(sr, 'bp', 590 * p, 0.95);
+    const airBP = new Biquad(sr, 'bp', 1480 * p, 1.05);
+    const dc = new Biquad(sr, 'hp', 35, 0.707);
+
+    const fPin1 = 2960 * p;
+    const fPin2 = 4860 * p;
+    let armPhase = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+
+      // Crisp pin-pull metallic ring + detent click
+      const tp = t - 0.002;
+      const ePin = envAD(tp, 0.00025, 0.017);
+      const pin =
+        (Math.sin(2 * Math.PI * fPin1 * Math.max(0, tp)) * 0.46 +
+          Math.sin(2 * Math.PI * fPin2 * Math.max(0, tp)) * 0.32 +
+          pinBP.process(w) * 1.45) * ePin * 0.85;
+      const detent = detentBP.process(w) * envAD(t - 0.026, 0.0003, 0.0075) * 1.25;
+
+      // Cloth & arm swing whoosh
+      const tw = t - 0.046;
+      let whoosh = 0;
+      if (tw > 0) {
+        const eWhoosh = envAD(tw, 0.068, 0.095);
+        const fArm = (68 + 82 * Math.exp(-tw / 0.075)) * p;
+        armPhase += (2 * Math.PI * fArm) / sr;
+        whoosh = (clothBP.process(w) * 1.55 + airBP.process(w) * 0.95 + Math.sin(armPhase) * 0.24) * eWhoosh * 0.72;
+      }
+
+      const fade = t > dur - 0.025 ? Math.max(0, (dur - t) / 0.025) : 1;
+      out[i] = dc.process(softClip(pin + detent + whoosh, 1.25)) * fade;
+    }
+
+    sanitizeAndNormalize([out], 0.90);
+    return buf;
+  }
+
+  _synthGrenadeBounce(seed) {
+    const sr = this.ctx.sampleRate;
+    const dur = 0.26;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const out = buf.getChannelData(0);
+    const rng = mulberry32(seed);
+    const p = 0.95 + rng() * 0.1;
+
+    const impactBP = new Biquad(sr, 'bp', 940 * p, 1.85);
+    const ringBP = new Biquad(sr, 'bp', 2850 * p, 3.0);
+    const dc = new Biquad(sr, 'hp', 42, 0.707);
+
+    const f1 = 1190 * p;
+    const f2 = 1970 * p * (0.98 + rng() * 0.04);
+    const f3 = 3190 * p * (0.97 + rng() * 0.06);
+    const f4 = 4720 * p;
+    let knockPhase = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+
+      const fKnock = (122 + 195 * Math.exp(-t / 0.012)) * p;
+      knockPhase += (2 * Math.PI * fKnock) / sr;
+      const knock = (Math.sin(knockPhase) * 0.65 + impactBP.process(w) * 1.35) * envAD(t, 0.00035, 0.018);
+
+      const canister =
+        Math.sin(2 * Math.PI * f1 * t) * envAD(t, 0.0003, 0.062) * 0.42 +
+        Math.sin(2 * Math.PI * f2 * t) * envAD(t, 0.0003, 0.046) * 0.34 +
+        Math.sin(2 * Math.PI * f3 * t) * envAD(t, 0.00025, 0.03) * 0.24 +
+        Math.sin(2 * Math.PI * f4 * t) * envAD(t, 0.0002, 0.018) * 0.16;
+
+      // Secondary spoon / pull-ring micro-chatter 22 ms after contact
+      const tc = t - 0.022;
+      let chatter = 0;
+      if (tc > 0) {
+        chatter =
+          (Math.sin(2 * Math.PI * (2640 * p) * tc) * 0.25 +
+            Math.sin(2 * Math.PI * (4180 * p) * tc) * 0.18 +
+            ringBP.process(w) * 0.55) * envAD(tc, 0.00025, 0.014) * 0.5;
+      }
+
+      const fade = t > dur - 0.02 ? Math.max(0, (dur - t) / 0.02) : 1;
+      out[i] = dc.process(softClip(knock * 0.8 + canister + chatter, 1.3)) * fade;
+    }
+
+    sanitizeAndNormalize([out], 0.90);
+    return buf;
+  }
+
+  _synthPickup(seed, type = 'ammo') {
+    const sr = this.ctx.sampleRate;
+    const dur = type === 'health' ? 0.42 : type === 'armor' ? 0.38 : type === 'drop' ? 0.4 : 0.34;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rng = mulberry32(seed);
+
+    const dcL = new Biquad(sr, 'hp', 36, 0.707);
+    const dcR = new Biquad(sr, 'hp', 36, 0.707);
+
+    if (type === 'health') {
+      const latchBP = new Biquad(sr, 'bp', 2100, 3.2);
+      const hissBP = new Biquad(sr, 'bp', 3600, 1.5);
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const w = rng() * 2 - 1;
+        const latch = latchBP.process(w) * envAD(t, 0.0004, 0.011) * 0.55;
+        const hiss = hissBP.process(w) * envAD(t - 0.01, 0.008, 0.08) * 0.12;
+
+        const t1 = t - 0.006;
+        const n1 = t1 > 0 ? (Math.sin(2 * Math.PI * 587.33 * t1) * 0.65 + Math.sin(2 * Math.PI * 1174.66 * t1) * 0.22) * envAD(t1, 0.003, 0.13) : 0;
+        const t2 = t - 0.072;
+        const n2 = t2 > 0 ? (Math.sin(2 * Math.PI * 880.0 * t2) * 0.7 + Math.sin(2 * Math.PI * 1760.0 * t2) * 0.2) * envAD(t2, 0.003, 0.15) : 0;
+        const t3 = t - 0.132;
+        const n3 = t3 > 0 ? Math.sin(2 * Math.PI * 1174.66 * t3) * envAD(t3, 0.005, 0.145) * 0.42 : 0;
+
+        const fade = t > dur - 0.03 ? Math.max(0, (dur - t) / 0.03) : 1;
+        outL[i] = dcL.process((latch + hiss + n1 * 0.96 + n2 * 1.04 + n3 * 0.92) * 0.78) * fade;
+        outR[i] = dcR.process((latch + hiss + n1 * 1.04 + n2 * 0.96 + n3 * 1.08) * 0.78) * fade;
+      }
+    } else if (type === 'armor') {
+      const strapBP1 = new Biquad(sr, 'bp', 1750, 1.4);
+      const strapBP2 = new Biquad(sr, 'bp', 3450, 1.6);
+      const plateBP1 = new Biquad(sr, 'bp', 1260, 2.8);
+      const plateBP2 = new Biquad(sr, 'bp', 2620, 3.6);
+      let seatPhase = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const w = rng() * 2 - 1;
+        // Kevlar strap cinch rip
+        const strap = (strapBP1.process(w) * 1.1 + strapBP2.process(w) * 0.85) * envAD(t, 0.008, 0.052) * 0.58;
+        // Heavy ceramic plate snap & chest seat thump
+        const tp = t - 0.072;
+        let plate = 0;
+        if (tp > 0) {
+          const fSeat = 76 + 142 * Math.exp(-tp / 0.018);
+          seatPhase += (2 * Math.PI * fSeat) / sr;
+          plate =
+            (Math.sin(seatPhase) * 0.72 + plateBP1.process(w) * 1.45 + plateBP2.process(w) * 0.9) *
+            envAD(tp, 0.0005, 0.042) * 0.95;
+        }
+        // Tactical steel buckle lock chime
+        const tb = t - 0.118;
+        let buckle = 0;
+        if (tb > 0) {
+          buckle =
+            (Math.sin(2 * Math.PI * 1046.5 * tb) * 0.44 + Math.sin(2 * Math.PI * 1568.0 * tb) * 0.34) *
+            envAD(tb, 0.0012, 0.078) * 0.65;
+        }
+        const fade = t > dur - 0.025 ? Math.max(0, (dur - t) / 0.025) : 1;
+        outL[i] = dcL.process(softClip(strap * 1.06 + plate + buckle * 0.94, 1.25)) * fade;
+        outR[i] = dcR.process(softClip(strap * 0.94 + plate + buckle * 1.06, 1.25)) * fade;
+      }
+    } else if (type === 'drop') {
+      const grabBP = new Biquad(sr, 'bp', 1850, 2.2);
+      const claspBP = new Biquad(sr, 'bp', 3100, 3.8);
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const w = rng() * 2 - 1;
+        const grab = grabBP.process(w) * envAD(t, 0.001, 0.028) * 0.8 + claspBP.process(w) * envAD(t - 0.015, 0.0004, 0.015) * 0.7;
+        const t1 = t - 0.02;
+        const c1 = t1 > 0 ? (Math.sin(2 * Math.PI * 659.25 * t1) * 0.62 + Math.sin(2 * Math.PI * 1318.5 * t1) * 0.22) * envAD(t1, 0.002, 0.095) : 0;
+        const t2 = t - 0.078;
+        const c2 = t2 > 0 ? (Math.sin(2 * Math.PI * 987.77 * t2) * 0.65 + Math.sin(2 * Math.PI * 1975.5 * t2) * 0.18) * envAD(t2, 0.002, 0.12) : 0;
+        const t3 = t - 0.132;
+        const c3 = t3 > 0 ? Math.sin(2 * Math.PI * 1318.5 * t3) * envAD(t3, 0.003, 0.14) * 0.46 : 0;
+        const fade = t > dur - 0.025 ? Math.max(0, (dur - t) / 0.025) : 1;
+        outL[i] = dcL.process(softClip(grab + c1 * 1.04 + c2 * 0.96 + c3 * 1.05, 1.2)) * fade;
+        outR[i] = dcR.process(softClip(grab + c1 * 0.96 + c2 * 1.04 + c3 * 0.95, 1.2)) * fade;
+      }
+    } else {
+      // 'ammo': crisp metallic steel magazine clack + brass cartridge rattle
+      const clack1A = new Biquad(sr, 'bp', 1450, 3.2);
+      const clack1B = new Biquad(sr, 'bp', 2850, 4.0);
+      const clack2A = new Biquad(sr, 'bp', 1120, 3.6);
+      const clack2B = new Biquad(sr, 'bp', 2380, 4.6);
+      let body1 = 0;
+      let body2 = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const w = rng() * 2 - 1;
+        body1 += (2 * Math.PI * (90 + 95 * Math.exp(-t / 0.015))) / sr;
+        const hit1 = (clack1A.process(w) * 1.45 + clack1B.process(w) * 1.1 + Math.sin(body1) * 0.45) * envAD(t, 0.0004, 0.024);
+
+        // Quick brass cartridge shimmer ticks
+        const tr1 = t - 0.052;
+        const tr2 = t - 0.071;
+        const tr3 = t - 0.09;
+        const rattleL =
+          (tr1 > 0 ? Math.sin(2 * Math.PI * 4250 * tr1) * envAD(tr1, 0.0002, 0.016) * 0.34 : 0) +
+          (tr3 > 0 ? Math.sin(2 * Math.PI * 6850 * tr3) * envAD(tr3, 0.0002, 0.013) * 0.24 : 0);
+        const rattleR =
+          (tr2 > 0 ? Math.sin(2 * Math.PI * 5620 * tr2) * envAD(tr2, 0.0002, 0.015) * 0.32 : 0) +
+          (tr3 > 0 ? Math.sin(2 * Math.PI * 4980 * tr3) * envAD(tr3, 0.0002, 0.014) * 0.2 : 0);
+
+        const t2 = t - 0.112;
+        let hit2 = 0;
+        if (t2 > 0) {
+          body2 += (2 * Math.PI * (72 + 86 * Math.exp(-t2 / 0.018))) / sr;
+          hit2 = (clack2A.process(w) * 1.5 + clack2B.process(w) * 1.15 + Math.sin(body2) * 0.58) * envAD(t2, 0.0004, 0.032) * 1.1;
+        }
+        const fade = t > dur - 0.025 ? Math.max(0, (dur - t) / 0.025) : 1;
+        outL[i] = dcL.process(softClip(hit1 + hit2 + rattleL, 1.3)) * fade;
+        outR[i] = dcR.process(softClip(hit1 * 0.95 + hit2 * 1.05 + rattleR, 1.3)) * fade;
+      }
+    }
+
+    sanitizeAndNormalize([outL, outR], 0.90);
+    return buf;
+  }
+
+  _synthArmorBreak(seed) {
+    const sr = this.ctx.sampleRate;
+    const dur = 0.48;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rng = mulberry32(seed);
+
+    const crackHP = new Biquad(sr, 'hp', 2300, 0.72);
+    const crackBP = new Biquad(sr, 'bp', 4100, 1.2);
+    const ripBP = new Biquad(sr, 'bp', 1380, 1.1);
+    const dcL = new Biquad(sr, 'hp', 34, 0.707);
+    const dcR = new Biquad(sr, 'hp', 34, 0.707);
+
+    let punchPhase = 0;
+    let dropPhase = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+      const w2 = rng() * 2 - 1;
+
+      const fPunch = 88 + 255 * Math.exp(-t / 0.016);
+      punchPhase += (2 * Math.PI * fPunch) / sr;
+      const punch = Math.sin(punchPhase) * envAD(t, 0.0004, 0.048) * 0.85;
+
+      const crack = softClip(crackHP.process(w) * 1.45 + crackBP.process(w2) * 1.2, 2.35) * envAD(t, 0.0002, 0.016) * 0.98;
+      const rip = softClip(ripBP.process(w * 0.65 + w2 * 0.35) * 1.9, 1.75) * envAD(t - 0.01, 0.006, 0.085) * 0.68;
+
+      // Distinct ballistic-shield-down pitch drop cue
+      const td = t - 0.008;
+      let shieldDrop = 0;
+      if (td > 0) {
+        const fDrop = 135 + 410 * Math.exp(-td / 0.052);
+        dropPhase += (2 * Math.PI * fDrop) / sr;
+        shieldDrop = (Math.sin(dropPhase) * 0.55 + Math.sin(dropPhase * 2.01) * 0.22) * envAD(td, 0.003, 0.165) * 0.62;
+      }
+
+      const width = (rng() - 0.5) * 0.06 * envAD(t, 0.001, 0.07);
+      outL[i] = punch + crack + rip * 0.96 + shieldDrop + width;
+      outR[i] = punch + crack + rip * 1.04 + shieldDrop - width;
+    }
+
+    // 8 brittle ceramic plate shard fracture ticks across stereo field
+    const shardTimes = [0.008, 0.021, 0.036, 0.052, 0.073, 0.096, 0.124, 0.156];
+    for (let s = 0; s < shardTimes.length; s++) {
+      const startIdx = Math.floor((shardTimes[s] + rng() * 0.005) * sr);
+      const decay = 0.011 + rng() * 0.022;
+      const hitDur = Math.min(len - startIdx, Math.floor((decay * 4.5 + 0.01) * sr));
+      if (hitDur <= 12) continue;
+      const f1 = 3100 + rng() * 3800;
+      const f2 = f1 * (1.37 + rng() * 0.42);
+      const pan = (s % 2 === 0 ? -1 : 1) * (0.28 + rng() * 0.55);
+      const amp = 0.42 - s * 0.032;
+      const ampL = amp * Math.cos((pan + 1) * Math.PI * 0.25);
+      const ampR = amp * Math.sin((pan + 1) * Math.PI * 0.25);
+      const bp = new Biquad(sr, 'bp', f1, 4.0);
+      for (let j = 0; j < hitDur; j++) {
+        const ts = j / sr;
+        const e = envAD(ts, 0.0002, decay);
+        const shard =
+          Math.sin(2 * Math.PI * f1 * ts) * e * 0.44 +
+          Math.sin(2 * Math.PI * f2 * ts) * envAD(ts, 0.0002, decay * 0.55) * 0.32 +
+          bp.process(rng() * 2 - 1) * envAD(ts, 0.00015, 0.003) * 0.85;
+        outL[startIdx + j] += shard * ampL;
+        outR[startIdx + j] += shard * ampR;
+      }
+    }
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const fade = t > dur - 0.035 ? Math.max(0, (dur - t) / 0.035) : 1;
+      outL[i] = dcL.process(softClip(outL[i], 1.38)) * fade;
+      outR[i] = dcR.process(softClip(outR[i], 1.38)) * fade;
+    }
+
+    sanitizeAndNormalize([outL, outR], 0.95);
+    return buf;
+  }
+
+  _synthSlide(seed) {
+    const sr = this.ctx.sampleRate;
+    const dur = 0.54;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rng = mulberry32(seed);
+    const p = 0.95 + rng() * 0.1;
+
+    const dropBP = new Biquad(sr, 'bp', 880 * p, 1.4);
+    const gritHiL = new Biquad(sr, 'bp', 2350 * p, 0.95);
+    const gritHiR = new Biquad(sr, 'bp', 2480 * p, 0.95);
+    const sandHP = new Biquad(sr, 'hp', 3100 * p, 0.7);
+    const sandLP = new Biquad(sr, 'lp', 6200, 0.75);
+    const gritLoL = new Biquad(sr, 'bp', 690 * p, 0.9);
+    const gritLoR = new Biquad(sr, 'bp', 730 * p, 0.9);
+    const clothBP = new Biquad(sr, 'bp', 390 * p, 0.8);
+    const dcL = new Biquad(sr, 'hp', 38, 0.707);
+    const dcR = new Biquad(sr, 'hp', 38, 0.707);
+
+    let kneePhase = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const wC = rng() * 2 - 1;
+      const wL = wC * 0.62 + (rng() * 2 - 1) * 0.38;
+      const wR = wC * 0.62 + (rng() * 2 - 1) * 0.38;
+
+      // Knee-pad contact drop thump
+      const fKnee = (46 + 78 * Math.exp(-t / 0.022)) * p;
+      kneePhase += (2 * Math.PI * fKnee) / sr;
+      const drop = (Math.sin(kneePhase) * 0.62 + dropBP.process(wC) * 0.85) * envAD(t, 0.002, 0.032) * 0.65;
+
+      // Velocity-decaying concrete scrape (bright fast grit -> rougher slower drag)
+      const vCurve = Math.pow(Math.max(0, 1 - t / 0.52), 0.72);
+      const eSlide = t < 0.042 ? t / 0.042 : Math.pow(Math.max(0, 1 - (t - 0.042) / 0.48), 1.32);
+      const hiWeight = 0.25 + 0.75 * vCurve;
+      const loWeight = 0.45 + 0.55 * (1 - vCurve * 0.4);
+      const sand = sandLP.process(sandHP.process(wC)) * hiWeight * 0.52;
+      const cloth = clothBP.process(wC) * 0.72;
+
+      const sL = drop + (gritHiL.process(wL) * hiWeight * 1.15 + gritLoL.process(wL) * loWeight * 1.1 + sand + cloth) * eSlide * 0.72;
+      const sR = drop + (gritHiR.process(wR) * hiWeight * 1.15 + gritLoR.process(wR) * loWeight * 1.1 + sand + cloth) * eSlide * 0.72;
+      outL[i] = sL;
+      outR[i] = sR;
+    }
+
+    // Scattered tiny concrete gravel ticks under sliding boots/kneepads
+    for (let g = 0; g < 10; g++) {
+      const startSec = 0.055 + rng() * 0.34;
+      const startIdx = Math.floor(startSec * sr);
+      const hitDur = Math.min(len - startIdx, Math.floor(0.014 * sr));
+      if (hitDur <= 8) continue;
+      const fg = 2200 + rng() * 3400;
+      const bp = new Biquad(sr, 'bp', fg, 2.8);
+      const amp = 0.22 + rng() * 0.18;
+      const isLeft = rng() < 0.5;
+      for (let j = 0; j < hitDur; j++) {
+        const tg = j / sr;
+        const tick = bp.process(rng() * 2 - 1) * envAD(tg, 0.0002, 0.0032) * amp;
+        outL[startIdx + j] += tick * (isLeft ? 1 : 0.45);
+        outR[startIdx + j] += tick * (isLeft ? 0.45 : 1);
+      }
+    }
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const fade = t > dur - 0.04 ? Math.max(0, (dur - t) / 0.04) : 1;
+      outL[i] = dcL.process(softClip(outL[i], 1.22)) * fade;
+      outR[i] = dcR.process(softClip(outR[i], 1.22)) * fade;
+    }
+
+    sanitizeAndNormalize([outL, outR], 0.90);
+    return buf;
+  }
+
+  _synthStreak(seed, highTier = false) {
+    const sr = this.ctx.sampleRate;
+    const dur = highTier ? 0.74 : 0.56;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rng = mulberry32(seed);
+
+    const clangBP = new Biquad(sr, 'bp', 2350, 2.8);
+    const dcL = new Biquad(sr, 'hp', 30, 0.707);
+    const dcR = new Biquad(sr, 'hp', 30, 0.707);
+
+    let subPhase = 0;
+    let subPhase3 = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+
+      // Hit 1: Forged-steel root + fifth punch
+      subPhase += (2 * Math.PI * (55 + 58 * Math.exp(-t / 0.025))) / sr;
+      const e1 = envAD(t, 0.0015, 0.14);
+      const h1L =
+        (Math.sin(subPhase) * 0.55 +
+          Math.sin(2 * Math.PI * 220 * t) * 0.42 +
+          Math.sin(2 * Math.PI * 330 * t) * 0.34 +
+          Math.sin(2 * Math.PI * 660 * t) * 0.18 +
+          Math.sin(2 * Math.PI * 995 * t) * envAD(t, 0.0005, 0.055) * 0.22 +
+          clangBP.process(w) * envAD(t, 0.0004, 0.018) * 0.8) * e1;
+      const h1R =
+        (Math.sin(subPhase) * 0.55 +
+          Math.sin(2 * Math.PI * 220.6 * t) * 0.42 +
+          Math.sin(2 * Math.PI * 329.4 * t) * 0.34 +
+          Math.sin(2 * Math.PI * 661.2 * t) * 0.18 +
+          Math.sin(2 * Math.PI * 1002 * t) * envAD(t, 0.0005, 0.055) * 0.22 +
+          clangBP.process(w) * envAD(t, 0.0004, 0.018) * 0.8) * e1;
+
+      // Hit 2: Rising industrial steel accent
+      const t2 = t - 0.092;
+      let h2L = 0;
+      let h2R = 0;
+      if (t2 > 0) {
+        const e2 = envAD(t2, 0.0018, highTier ? 0.16 : 0.21);
+        h2L =
+          (Math.sin(2 * Math.PI * 293.66 * t2) * 0.45 +
+            Math.sin(2 * Math.PI * 440.0 * t2) * 0.38 +
+            Math.sin(2 * Math.PI * 880.0 * t2) * 0.22) * e2;
+        h2R =
+          (Math.sin(2 * Math.PI * 294.4 * t2) * 0.45 +
+            Math.sin(2 * Math.PI * 439.1 * t2) * 0.38 +
+            Math.sin(2 * Math.PI * 881.5 * t2) * 0.22) * e2;
+      }
+
+      // Hit 3 (5+ streak): Heavy anvil octave stinger
+      const t3 = t - 0.188;
+      let h3L = 0;
+      let h3R = 0;
+      if (highTier && t3 > 0) {
+        subPhase3 += (2 * Math.PI * (82.41 + 48 * Math.exp(-t3 / 0.03))) / sr;
+        const e3 = envAD(t3, 0.002, 0.26);
+        const shimmer = envAD(t3, 0.001, 0.11);
+        h3L =
+          (Math.sin(subPhase3) * 0.5 +
+            Math.sin(2 * Math.PI * 329.63 * t3) * 0.46 +
+            Math.sin(2 * Math.PI * 493.88 * t3) * 0.38 +
+            Math.sin(2 * Math.PI * 659.25 * t3) * 0.28 +
+            Math.sin(2 * Math.PI * 1318.5 * t3) * shimmer * 0.22) * e3;
+        h3R =
+          (Math.sin(subPhase3) * 0.5 +
+            Math.sin(2 * Math.PI * 330.6 * t3) * 0.46 +
+            Math.sin(2 * Math.PI * 492.7 * t3) * 0.38 +
+            Math.sin(2 * Math.PI * 660.9 * t3) * 0.28 +
+            Math.sin(2 * Math.PI * 1321.0 * t3) * shimmer * 0.22) * e3;
+      }
+
+      const fade = t > dur - 0.05 ? Math.max(0, (dur - t) / 0.05) : 1;
+      outL[i] = dcL.process(softClip(h1L + h2L + h3L, 1.3)) * fade;
+      outR[i] = dcR.process(softClip(h1R + h2R + h3R, 1.3)) * fade;
+    }
+
+    sanitizeAndNormalize([outL, outR], 0.92);
+    return buf;
+  }
+
+  _synthBulletWhiz(seed) {
+    const sr = this.ctx.sampleRate;
+    const dur = 0.22;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const out = buf.getChannelData(0);
+    const rng = mulberry32(seed);
+    const p = 0.92 + rng() * 0.16;
+
+    const crackHP = new Biquad(sr, 'hp', 2350 * p, 0.72);
+    const crackBP = new Biquad(sr, 'bp', 4450 * p, 1.15);
+    const airHiBP = new Biquad(sr, 'bp', 2450 * p, 1.4);
+    const airLoBP = new Biquad(sr, 'bp', 820 * p, 1.2);
+    const dc = new Biquad(sr, 'hp', 65, 0.707);
+
+    let whizPhase = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+
+      // Supersonic ballistic N-wave crack at closest approach
+      const tc = t - 0.016;
+      const snap = softClip(crackHP.process(w) * 1.35 + crackBP.process(w) * 1.15, 2.3) * envAD(tc, 0.00025, 0.0055) * 0.95;
+
+      // Physical sigmoid Doppler drop + air shear tear
+      const doppler = 1 / (1 + Math.exp((t - 0.024) * 58));
+      const fWhiz = (520 + 2950 * doppler) * p;
+      whizPhase += (2 * Math.PI * fWhiz) / sr;
+      const ePass = t < 0.022 ? Math.pow(t / 0.022, 1.5) : Math.exp(-(t - 0.022) / 0.048);
+      const whistle = (Math.sin(whizPhase) * 0.36 + Math.sin(whizPhase * 1.98) * 0.12) * ePass;
+      const airTear = (airHiBP.process(w) * doppler * 1.25 + airLoBP.process(w) * (1 - doppler * 0.6) * 1.15) * ePass * 0.75;
+
+      const fade = t > dur - 0.02 ? Math.max(0, (dur - t) / 0.02) : 1;
+      out[i] = dc.process(softClip(snap + whistle + airTear, 1.35)) * fade;
+    }
+
+    sanitizeAndNormalize([out], 0.93);
+    return buf;
+  }
+
   setVolume(v) {
     this.volume = clamp(v, 0, 1);
     if (this.master && this.ctx) {
@@ -560,6 +1233,7 @@ export class AudioEngine {
       sampleRate: this.ctx ? this.ctx.sampleRate : 0,
       closeBuffers: this.shotCloseBuffers.length,
       distBuffers: this.shotDistBuffers.length,
+      explosionBuffers: this.explosionBuffers.length,
       weaponPools: pools,
       activeBotShots: this.activeBotShots,
     };
@@ -1032,6 +1706,306 @@ export class AudioEngine {
     const t = this.ctx.currentTime + 0.001;
     this._click(t, { freq: 900, q: 2.4, peak: 0.12, dur: 0.03, dest: this.uiBus });
     this._tone(t, { f0: 240, f1: 160, dur: 0.04, peak: 0.05, dest: this.uiBus, type: 'triangle' });
+  }
+
+  /* ----------------------- Tactical combat SFX ----------------------- */
+
+  _spatialize(position, listener) {
+    if (!position || !listener) return null;
+    const lpos = listener.pos || listener;
+    if (typeof lpos.x !== 'number' || typeof lpos.z !== 'number') return null;
+    const dx = (position.x || 0) - lpos.x;
+    const dy = (position.y || 0) - (lpos.y || 0);
+    const dz = (position.z || 0) - lpos.z;
+    const distance = Math.hypot(dx, dy, dz);
+    const hDist = Math.hypot(dx, dz) || 1;
+    const yaw = listener.yaw || 0;
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    const nearFade = Math.min(1, distance / 2.5);
+    const pan = clamp(((dx * rx + dz * rz) / hDist) * 0.88 * nearFade, -1, 1);
+    return { distance, pan };
+  }
+
+  playExplosion({ position = null, listener = null, gain = 1.0 } = {}) {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.explosionBuffers.length) return;
+    if (this.activeExplosions >= 6) return;
+
+    let pan = 0;
+    let spatialGain = 0.96;
+    let cutoff = 17500;
+    let delay = 0;
+    let revSend = 0.36;
+
+    const sp = this._spatialize(position, listener);
+    if (sp) {
+      if (sp.distance > 90) return;
+      pan = sp.pan;
+      spatialGain = clamp(1.12 / (1 + Math.max(0, sp.distance - 3.2) * 0.055), 0.06, 1.12);
+      cutoff = clamp(17500 / (1 + sp.distance * 0.048), 850, 17500);
+      delay = Math.min(0.18, sp.distance / 343);
+      revSend = clamp(0.32 + sp.distance * 0.008, 0.32, 0.58);
+    }
+
+    const finalGain = clamp(spatialGain * gain * rand(0.95, 1.05), 0.004, 1.35);
+    const ctx = this.ctx;
+    const now = ctx.currentTime + 0.002;
+    const buf = this.explosionBuffers[this._explosionIdx++ % this.explosionBuffers.length];
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rand(0.95, 1.05);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = cutoff;
+    lp.Q.value = 0.45;
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+
+    const out = this._gain(finalGain);
+    const send = this._gain(revSend);
+
+    src.connect(lp);
+    lp.connect(panner);
+    panner.connect(out);
+    out.connect(this.sfxBus);
+    out.connect(send);
+    send.connect(this.reverb);
+
+    this.activeExplosions++;
+    src.onended = () => {
+      this.activeExplosions = Math.max(0, this.activeExplosions - 1);
+      try {
+        src.disconnect();
+        lp.disconnect();
+        panner.disconnect();
+        out.disconnect();
+        send.disconnect();
+      } catch {
+        /* already disconnected */
+      }
+    };
+    src.start(now + delay);
+  }
+
+  playGrenadeThrow() {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.grenadeThrowBuffers.length) return;
+    const ctx = this.ctx;
+    const buf = this.grenadeThrowBuffers[this._throwIdx++ % this.grenadeThrowBuffers.length];
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rand(0.97, 1.04);
+
+    const out = this._gain(0.52 * rand(0.95, 1.05));
+    src.connect(out);
+    out.connect(this.sfxBus);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        out.disconnect();
+      } catch {
+        /* noop */
+      }
+    };
+    src.start(ctx.currentTime + 0.002);
+  }
+
+  playGrenadeBounce(position = null, listener = null, speed = 4) {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.grenadeBounceBuffers.length) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    if (now - this._lastGrenadeBounceTime < 0.038) return;
+
+    let pan = 0;
+    let spatialGain = 0.52;
+    let cutoff = 13500;
+    const sp = this._spatialize(position, listener);
+    if (sp) {
+      if (sp.distance > 42) return;
+      pan = sp.pan;
+      spatialGain = 0.72 / (1 + sp.distance * 0.085);
+      cutoff = clamp(13500 / (1 + sp.distance * 0.075), 1100, 13500);
+    }
+
+    const velScale = clamp((speed - 0.5) / 9.5, 0.14, 1.0);
+    const finalGain = clamp(spatialGain * velScale * rand(0.92, 1.08), 0.015, 0.65);
+    this._lastGrenadeBounceTime = now;
+
+    const buf = this.grenadeBounceBuffers[this._bounceIdx++ % this.grenadeBounceBuffers.length];
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rand(0.93, 1.1) * (0.94 + velScale * 0.12);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = cutoff;
+    lp.Q.value = 0.5;
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+
+    const out = this._gain(finalGain);
+    const send = this._gain(0.18);
+
+    src.connect(lp);
+    lp.connect(panner);
+    panner.connect(out);
+    out.connect(this.sfxBus);
+    out.connect(send);
+    send.connect(this.reverb);
+
+    src.onended = () => {
+      try {
+        src.disconnect();
+        lp.disconnect();
+        panner.disconnect();
+        out.disconnect();
+        send.disconnect();
+      } catch {
+        /* noop */
+      }
+    };
+    src.start(now + 0.002);
+  }
+
+  playPickup(type = 'ammo') {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const buf = this.pickupBuffers[type] || this.pickupBuffers.ammo;
+    if (!buf) return;
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rand(0.985, 1.015);
+
+    const out = this._gain(0.54);
+    src.connect(out);
+    out.connect(this.uiBus);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        out.disconnect();
+      } catch {
+        /* noop */
+      }
+    };
+    src.start(ctx.currentTime + 0.002);
+  }
+
+  playArmorBreak() {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.armorBreakBuffer) return;
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = this.armorBreakBuffer;
+    src.playbackRate.value = rand(0.96, 1.04);
+
+    const out = this._gain(0.72);
+    const send = this._gain(0.16);
+    src.connect(out);
+    out.connect(this.sfxBus);
+    out.connect(send);
+    send.connect(this.reverb);
+
+    src.onended = () => {
+      try {
+        src.disconnect();
+        out.disconnect();
+        send.disconnect();
+      } catch {
+        /* noop */
+      }
+    };
+    src.start(ctx.currentTime + 0.002);
+  }
+
+  playSlide() {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.slideBuffers.length) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    if (now - this._lastSlideTime < 0.18) return;
+    this._lastSlideTime = now;
+
+    const buf = this.slideBuffers[this._slideIdx++ % this.slideBuffers.length];
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rand(0.95, 1.06);
+
+    const out = this._gain(0.48 * rand(0.94, 1.06));
+    src.connect(out);
+    out.connect(this.sfxBus);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        out.disconnect();
+      } catch {
+        /* noop */
+      }
+    };
+    src.start(now + 0.002);
+  }
+
+  playStreak(count = 2) {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.streakBuffers.length) return;
+    const ctx = this.ctx;
+    const tier = count >= 5 && this.streakBuffers.length > 1 ? 1 : 0;
+    const buf = this.streakBuffers[tier];
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = clamp(0.96 + Math.min(Math.max(0, count - 2), 6) * 0.032, 0.96, 1.18);
+
+    const out = this._gain(0.42);
+    const send = this._gain(0.24);
+    src.connect(out);
+    out.connect(this.uiBus);
+    out.connect(send);
+    send.connect(this.reverb);
+
+    src.onended = () => {
+      try {
+        src.disconnect();
+        out.disconnect();
+        send.disconnect();
+      } catch {
+        /* noop */
+      }
+    };
+    src.start(ctx.currentTime + 0.002);
+  }
+
+  playBulletWhiz(pan = 0) {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.whizBuffers.length) return;
+    if (this.activeWhizzes >= 4) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    if (now - this._lastWhizTime < 0.065) return;
+    this._lastWhizTime = now;
+
+    const buf = this.whizBuffers[this._whizIdx++ % this.whizBuffers.length];
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rand(0.9, 1.14);
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = clamp(pan, -1, 1);
+
+    const out = this._gain(rand(0.3, 0.4));
+    src.connect(panner);
+    panner.connect(out);
+    out.connect(this.sfxBus);
+
+    this.activeWhizzes++;
+    src.onended = () => {
+      this.activeWhizzes = Math.max(0, this.activeWhizzes - 1);
+      try {
+        src.disconnect();
+        panner.disconnect();
+        out.disconnect();
+      } catch {
+        /* noop */
+      }
+    };
+    src.start(now + 0.002);
   }
 
   /* ----------------------------- Industrial ambience ----------------------------- */

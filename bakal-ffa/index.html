@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#0b0d10" />
     <meta
       name="description"
-      content="BAKAL is an original free-for-all deathmatch FPS for your browser. Seven fighters, one AKM-inspired 7.62 rifle, and a foundry yard with no allies."
+      content="BAKAL is an original free-for-all deathmatch FPS for your browser. Seven fighters, a 5-weapon procedural arsenal (AKM, M416, MP5, 12G shotgun, and .308 sniper), frag grenades, and a foundry yard with no allies."
     />
     <title>BAKAL // Free-for-All Deathmatch</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23101417'/%3E%3Cpath d='M16 4 27 10.5v11L16 28 5 21.5v-11L16 4Zm0 3.6L8 12.2v7.6l8 4.6 8-4.6v-7.6l-8-4.6Zm-4 4.4h8v2.3h-2.7v5.9h-2.6v-5.9H12V12Z' fill='%23ff9a3c'/%3E%3C/svg%3E" />
@@ -35,6 +35,10 @@
               <span class="vitals-number"><b id="hp-value">100</b><small>HP</small></span>
             </div>
             <div class="hp-track"><div id="hp-bar" class="hp-fill"></div><div class="hp-ticks"></div></div>
+            <div id="armor-row" class="armor-row">
+              <div class="armor-track"><div id="armor-bar" class="armor-fill"></div></div>
+              <span class="armor-number"><b id="armor-value">0</b><small>AP</small></span>
+            </div>
             <div class="vitals-bottom"><span id="hp-status">COMBAT READY</span><span id="streak-value">STREAK 0</span></div>
           </div>
         </section>
@@ -56,7 +60,9 @@
           <div id="killfeed" class="killfeed" aria-live="polite"></div>
         </section>
 
-        <div id="crosshair" class="crosshair">
+        <div id="damage-indicators" class="damage-indicators" aria-hidden="true"></div>
+
+        <div id="crosshair" class="crosshair ch-style-default">
           <i class="ch ch-top"></i>
           <i class="ch ch-bottom"></i>
           <i class="ch ch-left"></i>
@@ -90,10 +96,20 @@
 
         <div id="kill-banner" class="kill-banner"></div>
         <div id="streak-banner" class="streak-banner"></div>
+        <div id="pickup-toast" class="pickup-toast" aria-live="polite"></div>
         <div id="hint" class="hint"></div>
         <div id="spawn-shield" class="spawn-shield is-hidden">SPAWN SHIELD ACTIVE</div>
 
         <div class="hud-bottomleft">
+          <div id="perf-hud" class="perf-hud is-hidden" aria-hidden="true">
+            <span class="perf-item"><b>FPS</b><em id="perf-fps">60</em></span>
+            <span class="perf-sep">/</span>
+            <span class="perf-item"><b>MS</b><em id="perf-ms">16.7</em></span>
+            <span class="perf-sep">/</span>
+            <span class="perf-item"><b>CALLS</b><em id="perf-calls">0</em></span>
+            <span class="perf-sep">/</span>
+            <span class="perf-item"><b>PRESET</b><em id="perf-preset">HIGH</em></span>
+          </div>
           <div class="weapon-mode"><span class="mode-dot"></span><span id="weapon-mode-text">AUTO</span><i>//</i><span id="hud-caliber">7.62×39</span><i>//</i><span id="hud-rpm">600 RPM</span></div>
           <div class="hud-controls">
             <span><kbd>LMB</kbd> FIRE</span>
@@ -101,19 +117,28 @@
             <span><kbd>R</kbd> RELOAD</span>
             <span><kbd>B</kbd> MODE</span>
             <span><kbd>1-5</kbd> GUNS</span>
+            <span><kbd>G</kbd> FRAG</span>
             <span><kbd>SHIFT</kbd> SPRINT</span>
             <span><kbd>C</kbd> CROUCH</span>
             <span><kbd>SPACE</kbd> JUMP</span>
+            <span><kbd>TAB</kbd> BOARD</span>
           </div>
         </div>
 
         <div class="hud-bottomright">
-          <div id="weapon-slots" class="weapon-slots" aria-label="Weapon slots">
-            <span class="slot-chip is-active" data-slot="akm"><b>1</b>AKM</span>
-            <span class="slot-chip" data-slot="m416"><b>2</b>M416</span>
-            <span class="slot-chip" data-slot="mp5"><b>3</b>MP5</span>
-            <span class="slot-chip" data-slot="shotgun"><b>4</b>12G</span>
-            <span class="slot-chip" data-slot="sniper"><b>5</b>.308</span>
+          <div class="slots-row">
+            <div id="grenade-chip" class="grenade-chip" aria-label="Frag grenades">
+              <span class="grenade-key">G</span>
+              <span class="grenade-label">FRAG</span>
+              <b id="grenade-count">2</b>
+            </div>
+            <div id="weapon-slots" class="weapon-slots" aria-label="Weapon slots">
+              <span class="slot-chip is-active" data-slot="akm"><b>1</b>AKM</span>
+              <span class="slot-chip" data-slot="m416"><b>2</b>M416</span>
+              <span class="slot-chip" data-slot="mp5"><b>3</b>MP5</span>
+              <span class="slot-chip" data-slot="shotgun"><b>4</b>12G</span>
+              <span class="slot-chip" data-slot="sniper"><b>5</b>.308</span>
+            </div>
           </div>
           <div class="weapon-hud">
             <div class="weapon-hud-top">
@@ -122,6 +147,28 @@
             </div>
             <div class="ammo-track"><div id="ammo-bar" class="ammo-fill"></div></div>
             <div class="weapon-hud-bottom"><span id="reload-status">MAGAZINE READY</span><span id="accuracy-value">ACC 0%</span></div>
+          </div>
+        </div>
+
+        <div id="scoreboard" class="scoreboard is-hidden" aria-hidden="true">
+          <div class="sb-shell">
+            <div class="sb-header">
+              <div class="sb-title"><span class="chip-dot"></span>TACTICAL SCOREBOARD <i>//</i> FOUNDRY YARD</div>
+              <div id="sb-meta" class="sb-meta">FFA // FIRST TO 20</div>
+            </div>
+            <div class="sb-table" role="table" aria-label="Match scoreboard">
+              <div class="sb-head" role="row">
+                <span>#</span>
+                <span>FIGHTER</span>
+                <span>WEAPON</span>
+                <span class="num">KILLS</span>
+                <span class="num">DEATHS</span>
+                <span class="num">K/D</span>
+                <span class="num">STREAK</span>
+              </div>
+              <div id="scoreboard-rows" class="sb-rows" role="rowgroup"></div>
+            </div>
+            <div id="scoreboard-footer" class="sb-footer">HOLD TAB // LIVE MATCH TELEMETRY</div>
           </div>
         </div>
 
@@ -287,6 +334,38 @@
                 <input id="pause-volume" type="range" min="0" max="100" step="1" value="75" />
               </label>
             </div>
+            <div class="setting-row pause-fov-row">
+              <label class="slider-field" for="pause-fov">
+                <span class="setting-label"><span>FIELD OF VIEW</span><small id="pause-fov-value">74°</small></span>
+                <input id="pause-fov" type="range" min="68" max="98" step="1" value="74" style="--fill: 20%" />
+              </label>
+              <div class="setting-cell">
+                <div class="setting-label"><span>FPS COUNTER (F3)</span></div>
+                <div class="segmented segmented-2" id="fps-hud-group" role="group" aria-label="FPS counter">
+                  <button type="button" data-fps-hud="off" class="is-active">OFF</button>
+                  <button type="button" data-fps-hud="on">ON</button>
+                </div>
+              </div>
+            </div>
+            <div class="setting-row toggles-row pause-crosshair-row">
+              <div class="setting-cell">
+                <div class="setting-label"><span>CROSSHAIR STYLE</span></div>
+                <div class="segmented" id="crosshair-style-group" role="group" aria-label="Crosshair style">
+                  <button type="button" data-ch-style="default" class="is-active">DEFAULT</button>
+                  <button type="button" data-ch-style="dot">DOT</button>
+                  <button type="button" data-ch-style="cross">CROSS</button>
+                </div>
+              </div>
+              <div class="setting-cell">
+                <div class="setting-label"><span>CROSSHAIR COLOR</span></div>
+                <div class="segmented segmented-4" id="crosshair-color-group" role="group" aria-label="Crosshair color">
+                  <button type="button" data-ch-color="amber">AMBER</button>
+                  <button type="button" data-ch-color="cyan">CYAN</button>
+                  <button type="button" data-ch-color="green">GREEN</button>
+                  <button type="button" data-ch-color="white" class="is-active">WHITE</button>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div class="pause-actions">
@@ -318,6 +397,7 @@
               <div id="end-stats" class="end-stats"></div>
             </div>
           </div>
+          <div id="career-stats" class="career-stats is-hidden" aria-label="Lifetime career record"></div>
           <div class="end-actions">
             <button id="btn-rematch" class="btn btn-primary" type="button">
               <span class="btn-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5 19 12 5 19.5v-15Z" fill="currentColor"/></svg></span>

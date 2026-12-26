@@ -2,14 +2,15 @@ import * as THREE from 'three';
 import { createBotModel } from './bots/model.js';
 import { NavGrid } from './bots/nav.js';
 import { moveCircle, hasLineOfSight } from './physics.js';
+import { WEAPON_BY_ID, DEFAULT_WEAPON_ID } from './weapons-data.js';
 
 export const BOT_DEFS = [
-  { id: 'talon', name: 'TALON', color: '#ff6b4a', hex: 0xff6b4a },
-  { id: 'kalaw', name: 'KALAW', color: '#49c6e5', hex: 0x49c6e5 },
-  { id: 'reaper', name: 'REAPER', color: '#b28dff', hex: 0xb28dff },
-  { id: 'bagani', name: 'BAGANI', color: '#f2c94c', hex: 0xf2c94c },
-  { id: 'saber', name: 'SABER', color: '#6ee7a8', hex: 0x6ee7a8 },
-  { id: 'diablo', name: 'DIABLO', color: '#ff5d8f', hex: 0xff5d8f },
+  { id: 'talon', name: 'TALON', color: '#ff6b4a', hex: 0xff6b4a, weaponId: 'akm', weaponName: WEAPON_BY_ID.akm.name },
+  { id: 'kalaw', name: 'KALAW', color: '#49c6e5', hex: 0x49c6e5, weaponId: 'm416', weaponName: WEAPON_BY_ID.m416.name },
+  { id: 'reaper', name: 'REAPER', color: '#b28dff', hex: 0xb28dff, weaponId: 'sniper', weaponName: WEAPON_BY_ID.sniper.name },
+  { id: 'bagani', name: 'BAGANI', color: '#f2c94c', hex: 0xf2c94c, weaponId: 'shotgun', weaponName: WEAPON_BY_ID.shotgun.name },
+  { id: 'saber', name: 'SABER', color: '#6ee7a8', hex: 0x6ee7a8, weaponId: 'mp5', weaponName: WEAPON_BY_ID.mp5.name },
+  { id: 'diablo', name: 'DIABLO', color: '#ff5d8f', hex: 0xff5d8f, weaponId: 'm416', weaponName: WEAPON_BY_ID.m416.name },
 ];
 
 export const DIFFICULTY = {
@@ -27,6 +28,99 @@ export const DIFFICULTY = {
   },
 };
 
+// Per-weapon tactical tuning relative to the active difficulty baseline.
+// Keeps FFA TTK balanced across rookie/regular/veteran while giving each
+// weapon authentic range, cadence, movement speed, and engagement spacing.
+const BOT_WEAPON_PROFILES = {
+  akm: {
+    damageMul: 1.1,
+    intervalMul: 1.0,
+    burstMinAdd: 0,
+    burstMaxAdd: 0,
+    fixedBurst: null,
+    burstPauseMul: 0.96,
+    minBurstPause: 0.45,
+    spreadMul: 0.96,
+    rangeMul: 1.0,
+    idealMin: 7.0,
+    idealMax: 17.5,
+    speedMul: 1.0,
+    reactionMul: 1.0,
+    headBias: 0.13,
+    flashScale: 1.0,
+  },
+  m416: {
+    damageMul: 0.88,
+    intervalMul: 0.82,
+    burstMinAdd: 1,
+    burstMaxAdd: 1,
+    fixedBurst: null,
+    burstPauseMul: 0.96,
+    minBurstPause: 0.42,
+    spreadMul: 0.86,
+    rangeMul: 1.06,
+    idealMin: 8.5,
+    idealMax: 20.0,
+    speedMul: 1.02,
+    reactionMul: 0.96,
+    headBias: 0.14,
+    flashScale: 0.92,
+  },
+  mp5: {
+    damageMul: 0.65,
+    intervalMul: 0.7,
+    burstMinAdd: 1,
+    burstMaxAdd: 2,
+    fixedBurst: null,
+    burstPauseMul: 0.88,
+    minBurstPause: 0.4,
+    spreadMul: 1.02,
+    rangeMul: 0.76,
+    idealMin: 4.2,
+    idealMax: 11.5,
+    speedMul: 1.09,
+    reactionMul: 0.92,
+    headBias: 0.11,
+    flashScale: 0.78,
+  },
+  shotgun: {
+    damageMul: 3.7,
+    intervalMul: 1.0,
+    fixedInterval: 0.78,
+    fixedBurst: [1, 1],
+    burstPauseMul: 0.88,
+    minBurstPause: 0.78,
+    spreadMul: 0.68,
+    rangeMul: 0.72,
+    idealMin: 3.0,
+    idealMax: 9.0,
+    speedMul: 1.07,
+    reactionMul: 0.9,
+    headBias: 0.08,
+    flashScale: 1.35,
+  },
+  sniper: {
+    damageMul: 3.4,
+    intervalMul: 1.0,
+    fixedInterval: 1.3,
+    fixedBurst: [1, 1],
+    burstPauseMul: 1.48,
+    minBurstPause: 1.22,
+    spreadMul: 0.36,
+    rangeMul: 1.38,
+    idealMin: 16.0,
+    idealMax: 30.0,
+    speedMul: 0.96,
+    reactionMul: 1.15,
+    headBias: 0.18,
+    flashScale: 1.25,
+  },
+};
+
+const SHOT_ALERT_RADIUS = 28;
+const SHOT_ALERT_RADIUS_SQ = SHOT_ALERT_RADIUS * SHOT_ALERT_RADIUS;
+const LOW_HP_THRESHOLD = 34;
+
 const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrapAngle = (a) => {
@@ -38,6 +132,7 @@ const wrapAngle = (a) => {
 const _aim = new THREE.Vector3();
 const _eye = new THREE.Vector3();
 const _origin = new THREE.Vector3();
+const _shotPos = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _up = new THREE.Vector3();
@@ -67,6 +162,18 @@ function getFeet(c, out) {
   return out;
 }
 
+function createNoopTag() {
+  const fill = { style: { width: '100%' } };
+  return {
+    el: {
+      className: 'bot-tag',
+      style: { transform: '', setProperty() {} },
+      classList: { add() {}, remove() {}, toggle() {} },
+    },
+    fill,
+  };
+}
+
 export class BotManager {
   constructor(ctx) {
     this.ctx = ctx;
@@ -79,28 +186,50 @@ export class BotManager {
     this.diff = DIFFICULTY.regular;
     this.bots = [];
     this.spawnCursor = 0;
-    this.vpW = window.innerWidth;
-    this.vpH = window.innerHeight;
+    const hasWin = typeof window !== 'undefined';
+    this.vpW = hasWin ? window.innerWidth : 1920;
+    this.vpH = hasWin ? window.innerHeight : 1080;
     this._onResize = () => {
-      this.vpW = window.innerWidth;
-      this.vpH = window.innerHeight;
+      if (typeof window !== 'undefined') {
+        this.vpW = window.innerWidth;
+        this.vpH = window.innerHeight;
+      }
     };
-    window.addEventListener('resize', this._onResize);
+    if (hasWin) window.addEventListener('resize', this._onResize);
 
+    const hasDom = typeof document !== 'undefined' && ctx.tagsEl;
     BOT_DEFS.forEach((def, i) => {
-      const model = createBotModel(def, i, ctx.textures);
+      const weapon = WEAPON_BY_ID[def.weaponId] || WEAPON_BY_ID[DEFAULT_WEAPON_ID];
+      const model = createBotModel(def, i, ctx.textures, weapon.id);
       ctx.scene.add(model.group);
-      const tagEl = document.createElement('div');
-      tagEl.className = 'bot-tag';
-      tagEl.style.setProperty('--bot-color', def.color);
-      tagEl.innerHTML = `<div class="bot-tag-name"><i class="bot-tag-dot"></i><span>${def.name}</span></div><div class="bot-tag-bar"><div class="bot-tag-fill"></div></div>`;
-      ctx.tagsEl.appendChild(tagEl);
+      let tagEl;
+      let tagFill;
+      if (hasDom) {
+        tagEl = document.createElement('div');
+        tagEl.className = 'bot-tag';
+        tagEl.style.setProperty('--bot-color', def.color);
+        tagEl.innerHTML = `<div class="bot-tag-name"><i class="bot-tag-dot"></i><span>${def.name}</span></div><div class="bot-tag-bar"><div class="bot-tag-fill"></div></div>`;
+        ctx.tagsEl.appendChild(tagEl);
+        tagFill = tagEl.querySelector('.bot-tag-fill');
+      } else {
+        const noop = createNoopTag();
+        tagEl = noop.el;
+        tagFill = noop.fill;
+      }
       const bot = {
-        def, index: i, model, tagEl, tagFill: tagEl.querySelector('.bot-tag-fill'),
-        combatant: { kind: 'bot', bot: null, name: def.name, color: def.color, hex: def.hex },
+        def, index: i, model, tagEl, tagFill,
+        weaponId: weapon.id, weaponName: weapon.name, weapon,
+        wStats: null, weaponMeta: null,
+        combatant: {
+          kind: 'bot', bot: null, name: def.name, color: def.color, hex: def.hex,
+          weaponId: weapon.id, weaponName: weapon.name,
+        },
         pos: new THREE.Vector3(), yaw: 0, pitch: 0, hp: 100, alive: true, spawnShield: 0,
         respawnTimer: 0, kills: 0, deaths: 0, state: 'idle', target: null, targetVisible: false,
         lastSeen: new THREE.Vector3(), lastSeenTime: -99, lastAttacker: null, lastAttackedTime: -99,
+        alertPos: new THREE.Vector3(), alertTimer: 0, alertRepathTimer: 0,
+        evadeTimer: 0, lastEvadeFlipTime: -99,
+        coverPos: new THREE.Vector3(), hasCoverBias: false, coverCheckTimer: 0,
         thinkTimer: rand(0.05, 0.3), reactionTimer: 0, burstLeft: 0, shotTimer: 0, burstCooldown: rand(0.2, 0.9),
         path: [], pathIdx: 0, repathTimer: 0, forceNav: 0, strafeDir: Math.random() < 0.5 ? -1 : 1, strafeTimer: 0,
         walkPhase: rand(0, 6), walkAmp: 0, moveSpeed: 0, lastPos: new THREE.Vector3(),
@@ -109,6 +238,7 @@ export class BotManager {
         recoil: 0, seed: rand(0, 20), patrolPause: 0, stateTime: 0,
       };
       bot.combatant.bot = bot;
+      this._refreshWeaponStats(bot);
       this.bots.push(bot);
     });
 
@@ -116,10 +246,46 @@ export class BotManager {
     this.setActive(false);
   }
 
+  _refreshWeaponStats(bot) {
+    const diff = this.diff;
+    const p = BOT_WEAPON_PROFILES[bot.weaponId] || BOT_WEAPON_PROFILES.akm;
+    const w = bot.weapon;
+    const damage = Math.max(1, Math.round(diff.damage * p.damageMul));
+    const pellets = w.pellets || 1;
+    const pelletSpread = w.pelletSpread || 0;
+    const pelletDamage = pellets > 1 ? +(damage / pellets).toFixed(2) : damage;
+    bot.wStats = {
+      damage,
+      pellets,
+      pelletSpread,
+      pelletDamage,
+      interval: p.fixedInterval || diff.interval * p.intervalMul,
+      burstMin: p.fixedBurst ? p.fixedBurst[0] : Math.max(1, diff.burstMin + (p.burstMinAdd || 0)),
+      burstMax: p.fixedBurst ? p.fixedBurst[1] : Math.max(1, diff.burstMax + (p.burstMaxAdd || 0)),
+      burstPause: Math.max(p.minBurstPause, diff.burstPause * p.burstPauseMul),
+      spread: diff.spread * p.spreadMul,
+      range: diff.range * p.rangeMul,
+      idealMin: p.idealMin,
+      idealMax: p.idealMax,
+      speed: diff.speed * p.speedMul,
+      reaction: diff.reaction * p.reactionMul,
+      headBias: p.headBias,
+      flashScale: p.flashScale,
+    };
+    bot.weaponMeta = {
+      weaponId: bot.weaponId,
+      weaponName: bot.weaponName,
+      pellets,
+      pelletSpread,
+      pelletDamage,
+    };
+  }
+
   setDifficulty(key) {
     if (DIFFICULTY[key]) {
       this.difficultyKey = key;
       this.diff = DIFFICULTY[key];
+      for (const bot of this.bots) this._refreshWeaponStats(bot);
     }
   }
 
@@ -131,6 +297,10 @@ export class BotManager {
         bot.target = null;
         bot.burstLeft = 0;
         bot.path = [];
+        bot.alertTimer = 0;
+        bot.alertRepathTimer = 0;
+        bot.evadeTimer = 0;
+        bot.hasCoverBias = false;
         bot.model.flash.visible = false;
         bot.tagEl.classList.remove('is-visible');
       }
@@ -140,6 +310,44 @@ export class BotManager {
   setTagsVisible(v) {
     this.tagsEnabled = v;
     if (!v) for (const bot of this.bots) bot.tagEl.classList.remove('is-visible');
+  }
+
+  /**
+   * Alert alive patrolling bots within 28m of gunfire so they pivot and move
+   * toward active firefights instead of wandering aimlessly.
+   */
+  notifyShot(pos, shooter = null) {
+    if (!this.active || !pos) return 0;
+    const sx = pos.x;
+    const sz = pos.z;
+    if (!Number.isFinite(sx) || !Number.isFinite(sz)) return 0;
+    const sy = Number.isFinite(pos.y) ? pos.y : 0;
+    let alerted = 0;
+
+    for (const bot of this.bots) {
+      if (!bot.alive) continue;
+      if (shooter && (shooter === bot || shooter === bot.combatant || shooter.bot === bot)) continue;
+      if (bot.state !== 'patrol' && bot.state !== 'idle') continue;
+      if (bot.target && bot.targetVisible) continue;
+      const dx = sx - bot.pos.x;
+      const dz = sz - bot.pos.z;
+      if (dx * dx + dz * dz > SHOT_ALERT_RADIUS_SQ) continue;
+
+      const prevDistSq =
+        bot.alertTimer > 0
+          ? (sx - bot.alertPos.x) * (sx - bot.alertPos.x) + (sz - bot.alertPos.z) * (sz - bot.alertPos.z)
+          : Infinity;
+      bot.alertPos.set(sx, sy, sz);
+      bot.alertTimer = rand(3.6, 5.2);
+      bot.patrolPause = 0;
+      bot.thinkTimer = Math.min(bot.thinkTimer, 0.12);
+      if (bot.alertRepathTimer <= 0 || prevDistSq > 9) {
+        this._setPathTo(bot, sx, sz);
+        bot.alertRepathTimer = 0.65;
+      }
+      alerted++;
+    }
+    return alerted;
   }
 
   resetMatch() {
@@ -152,7 +360,15 @@ export class BotManager {
       bot.alive = true;
       bot.state = 'patrol';
       bot.target = null;
+      bot.targetVisible = false;
       bot.lastAttacker = null;
+      bot.lastAttackedTime = -99;
+      bot.alertTimer = 0;
+      bot.alertRepathTimer = 0;
+      bot.evadeTimer = 0;
+      bot.lastEvadeFlipTime = -99;
+      bot.hasCoverBias = false;
+      bot.coverCheckTimer = 0;
       bot.respawnTimer = 0;
       bot.deathT = 0;
       bot.spawnShield = 1.7;
@@ -170,6 +386,7 @@ export class BotManager {
       bot.model.body.position.set(0, 0, 0);
       bot.model.upper.rotation.set(0, 0, 0);
       bot.model.group.visible = true;
+      bot.tagFill.style.width = '100%';
       bot.tagEl.classList.remove('is-visible', 'is-hit', 'is-low');
       // Spread the squad across spawn points that are not right beside the player
       const pts = this.ctx.world.spawnPoints;
@@ -177,7 +394,7 @@ export class BotManager {
       let bestScore = -Infinity;
       for (let k = 0; k < pts.length; k++) {
         const p = pts[(k + i * 3) % pts.length];
-        let minD = Math.hypot(p.x - player.x, p.z - player.z);
+        let minD = player ? Math.hypot(p.x - player.x, p.z - player.z) : 20;
         for (const other of this.bots) {
           if (other === bot || !other.alive) continue;
           if (used.has(other)) minD = Math.min(minD, Math.hypot(p.x - other.pos.x, p.z - other.pos.z));
@@ -241,6 +458,12 @@ export class BotManager {
     bot.state = 'patrol';
     bot.target = null;
     bot.targetVisible = false;
+    bot.alertTimer = 0;
+    bot.alertRepathTimer = 0;
+    bot.evadeTimer = 0;
+    bot.lastEvadeFlipTime = -99;
+    bot.hasCoverBias = false;
+    bot.coverCheckTimer = 0;
     bot.burstLeft = 0;
     bot.burstCooldown = rand(0.25, 0.8);
     bot.reactionTimer = 0;
@@ -278,7 +501,19 @@ export class BotManager {
     bot.flinch = Math.min(1.2, bot.flinch + (headshot ? 1.0 : 0.55));
     bot.tagFill.style.width = `${Math.max(0, bot.hp)}%`;
     bot.tagEl.classList.toggle('is-low', bot.hp <= 32);
-    if (attacker && isAlive(attacker) && attacker !== bot.combatant) {
+
+    if (bot.hp > 0) {
+      // Short evasive strafe impulse & lateral flip on incoming damage
+      if (this.time - bot.lastEvadeFlipTime >= 0.22) {
+        bot.strafeDir = -(bot.strafeDir || 1);
+        bot.lastEvadeFlipTime = this.time;
+      }
+      bot.evadeTimer = Math.max(bot.evadeTimer, rand(0.32, 0.48));
+      bot.strafeTimer = Math.max(bot.strafeTimer, rand(0.45, 0.85));
+      if (bot.hp < LOW_HP_THRESHOLD) bot.coverCheckTimer = 0;
+    }
+
+    if (attacker && isAlive(attacker) && !isShielded(attacker) && attacker !== bot.combatant) {
       bot.lastAttacker = attacker;
       bot.lastAttackedTime = this.time;
       getAim(attacker, _aim);
@@ -286,11 +521,27 @@ export class BotManager {
       bot.lastSeenTime = this.time;
       if (bot.hp > 0) {
         bot.target = attacker;
-        bot.targetVisible = true;
-        bot.reactionTimer = Math.min(bot.reactionTimer > 0 ? bot.reactionTimer : 99, this.diff.reaction * 0.62);
-        if (bot.state === 'patrol' || bot.state === 'hunt') bot.state = 'engage';
+        bot.alertTimer = 0;
+        _eye.set(bot.pos.x, bot.pos.y + 1.55, bot.pos.z);
+        bot.targetVisible = hasLineOfSight(_eye, _aim, this.colliders);
+        // Immediately snap-turn toward the attacker
+        const dx = _aim.x - bot.pos.x;
+        const dz = _aim.z - bot.pos.z;
+        if (dx * dx + dz * dz > 1e-4) {
+          const targetYaw = Math.atan2(-dx, -dz);
+          const yawDiff = wrapAngle(targetYaw - bot.yaw);
+          bot.yaw = wrapAngle(bot.yaw + yawDiff * 0.82);
+          this._applyTransform(bot);
+        }
+        bot.reactionTimer = Math.min(bot.reactionTimer > 0 ? bot.reactionTimer : 99, bot.wStats.reaction * 0.55);
+        if (bot.state === 'patrol' || bot.state === 'hunt' || bot.state === 'idle') bot.state = 'engage';
+        if (!bot.targetVisible) {
+          bot.path = [];
+          bot.repathTimer = 0;
+        }
       }
     }
+
     if (bot.hp <= 0) {
       bot.alive = false;
       bot.deaths++;
@@ -307,19 +558,76 @@ export class BotManager {
       bot.respawnTimer = rand(2.45, 2.95);
       bot.state = 'dead';
       bot.target = null;
+      bot.targetVisible = false;
+      bot.alertTimer = 0;
+      bot.evadeTimer = 0;
+      bot.hasCoverBias = false;
       bot.burstLeft = 0;
       bot.path = [];
       bot.flashTimer = 0;
       bot.model.flash.visible = false;
       bot.tagEl.classList.remove('is-visible', 'is-hit');
-      if (this.ctx.onBotDeath) this.ctx.onBotDeath(bot, attacker, { headshot, weaponName });
+      const resolvedWeaponName = weaponName || (attacker && attacker.weaponName) || null;
+      if (this.ctx.onBotDeath) this.ctx.onBotDeath(bot, attacker, { headshot, weaponName: resolvedWeaponName });
       return { hit: true, killed: true, hp: 0 };
     }
     return { hit: true, killed: false, hp: bot.hp };
   }
 
+  _findNearbyCover(bot, targetPos) {
+    const bx = bot.pos.x;
+    const bz = bot.pos.z;
+    const tx = targetPos.x;
+    const tz = targetPos.z;
+    let bestScore = Infinity;
+    let bestX = 0;
+    let bestZ = 0;
+    let found = false;
+
+    for (let i = 0; i < this.colliders.length; i++) {
+      const c = this.colliders[i];
+      if (c.bulletIgnore || c.maxY < 1.1) continue;
+      const w = c.maxX - c.minX;
+      const d = c.maxZ - c.minZ;
+      if (w > 24 || d > 24) continue;
+      const cx = (c.minX + c.maxX) * 0.5;
+      const cz = (c.minZ + c.maxZ) * 0.5;
+      const distBot = Math.hypot(cx - bx, cz - bz);
+      if (distBot < 1.2 || distBot > 10.5) continue;
+
+      const tdx = cx - tx;
+      const tdz = cz - tz;
+      const tDist = Math.hypot(tdx, tdz);
+      if (tDist < 1.2) continue;
+      const offset = Math.hypot(w * 0.5, d * 0.5) * 0.78 + 0.72;
+      const px = cx + (tdx / tDist) * offset;
+      const pz = cz + (tdz / tDist) * offset;
+      if (Math.abs(px) > 28.4 || Math.abs(pz) > 28.4) continue;
+      const [ix, iz] = this.nav.cellOf(px, pz);
+      if (!this.nav.walkable(ix, iz)) continue;
+
+      const moveD = Math.hypot(px - bx, pz - bz);
+      if (moveD > 9.0) continue;
+      if (moveD < bestScore) {
+        bestScore = moveD;
+        bestX = px;
+        bestZ = pz;
+        found = true;
+      }
+    }
+
+    if (found) {
+      bot.coverPos.set(bestX, 0, bestZ);
+      bot.hasCoverBias = true;
+    } else {
+      bot.hasCoverBias = false;
+    }
+    return found;
+  }
+
   _think(bot) {
     const diff = this.diff;
+    const ws = bot.wStats;
     bot.thinkTimer = rand(0.2, 0.34) * (diff.key === 'veteran' ? 0.8 : diff.key === 'rookie' ? 1.15 : 1);
     _eye.set(bot.pos.x, bot.pos.y + 1.55, bot.pos.z);
     const player = this.ctx.getPlayer();
@@ -333,10 +641,14 @@ export class BotManager {
       return;
     }
 
+    const maxPercept = Math.max(44, ws.range + 6);
     let best = null;
     let bestScore = Infinity;
     let bestAim = null;
-    const recent = bot.lastAttacker && isAlive(bot.lastAttacker) && this.time - bot.lastAttackedTime < 4.5 ? bot.lastAttacker : null;
+    const recent =
+      bot.lastAttacker && isAlive(bot.lastAttacker) && !isShielded(bot.lastAttacker) && this.time - bot.lastAttackedTime < 4.5
+        ? bot.lastAttacker
+        : null;
 
     for (const cand of candidates) {
       getAim(cand, _aim);
@@ -344,9 +656,11 @@ export class BotManager {
       const dy = _aim.y - _eye.y;
       const dz = _aim.z - _eye.z;
       const dist = Math.hypot(dx, dy, dz);
-      if (dist > 44) continue;
+      if (dist > maxPercept) continue;
       if (!hasLineOfSight(_eye, _aim, this.colliders)) continue;
       let score = dist * 0.55 + Math.random() * 3.5;
+      if (bot.weaponId === 'sniper' && dist > 14) score -= 2.0;
+      else if ((bot.weaponId === 'shotgun' || bot.weaponId === 'mp5') && dist < 14) score -= 3.0;
       if (bot.target === cand) score -= 5.5;
       if (recent === cand) score -= 11;
       if (cand.kind === 'player') score -= 2.2; // a little heat on the human keeps the yard lively
@@ -360,10 +674,11 @@ export class BotManager {
     if (best) {
       if (bot.target !== best) {
         bot.target = best;
-        bot.reactionTimer = diff.reaction * rand(0.82, 1.18);
+        bot.reactionTimer = ws.reaction * rand(0.82, 1.18);
         bot.burstLeft = 0;
         bot.burstCooldown = rand(0.05, 0.25);
-        if (bot.state === 'patrol' || bot.state === 'hunt') bot.state = 'engage';
+        bot.alertTimer = 0;
+        if (bot.state === 'patrol' || bot.state === 'hunt' || bot.state === 'idle') bot.state = 'engage';
         bot.stateTime = 0;
       }
       bot.targetVisible = true;
@@ -436,33 +751,38 @@ export class BotManager {
   }
 
   _fire(bot) {
-    const diff = this.diff;
+    const ws = bot.wStats;
     const target = bot.target;
     if (!target || !isAlive(target)) return;
     const model = bot.model;
     model.group.updateMatrixWorld(true);
     model.muzzle.getWorldPosition(_origin);
+    _shotPos.copy(_origin);
     getAim(target, _aim);
     // Aim a touch high on occasion to keep headshots possible
-    if (Math.random() < 0.12) _aim.y += 0.24;
+    if (Math.random() < ws.headBias) _aim.y += 0.24;
     _dir.subVectors(_aim, _origin).normalize();
     _right.crossVectors(_dir, WORLD_UP);
     if (_right.lengthSq() < 1e-5) _right.set(1, 0, 0);
     _right.normalize();
     _up.crossVectors(_right, _dir).normalize();
-    const spread = diff.spread * (bot.targetVisible ? 1 : 1.6) * (bot.moveSpeed > 1.5 ? 1.16 : 1);
+    const spread = ws.spread * (bot.targetVisible ? 1 : 1.6) * (bot.moveSpeed > 1.5 ? 1.16 : 1);
     const ang = rand(0, Math.PI * 2);
     const radius = Math.sqrt(Math.random()) * Math.tan(spread);
     _dir.addScaledVector(_right, Math.cos(ang) * radius).addScaledVector(_up, Math.sin(ang) * radius).normalize();
 
     model.flash.visible = true;
-    const fs = rand(0.8, 1.25);
+    const fs = rand(0.8, 1.25) * ws.flashScale;
     model.flash.scale.set(0.46 * fs, 0.46 * fs, 1);
     model.flash.material.rotation = Math.random() * Math.PI * 2;
     bot.flashTimer = 0.055;
-    bot.recoil = Math.min(1.4, bot.recoil + 1);
+    bot.recoil = Math.min(1.4, bot.recoil + (bot.weaponId === 'sniper' || bot.weaponId === 'shotgun' ? 1.35 : 1));
 
-    if (this.ctx.onBotFire) this.ctx.onBotFire(bot, _origin, _dir, diff.damage, target);
+    if (this.ctx.onBotFire) {
+      this.ctx.onBotFire(bot, _origin, _dir, ws.damage, target, bot.weaponMeta);
+    }
+    // Nearby patrolling bots hear the firefight and rotate toward it
+    this.notifyShot(_shotPos, bot.combatant);
   }
 
   _updateTags(dt = 0.016) {
@@ -471,6 +791,7 @@ export class BotManager {
       return;
     }
     const cam = this.ctx.camera;
+    if (!cam) return;
     const w = this.vpW;
     const h = this.vpH;
     cam.getWorldPosition(_origin);
@@ -545,9 +866,13 @@ export class BotManager {
         continue;
       }
 
+      const ws = bot.wStats;
       bot.spawnShield = Math.max(0, bot.spawnShield - dt);
       bot.stateTime += dt;
       bot.recoil = Math.max(0, bot.recoil - dt * 9.5);
+      bot.evadeTimer = Math.max(0, bot.evadeTimer - dt);
+      bot.alertTimer = Math.max(0, bot.alertTimer - dt);
+      bot.alertRepathTimer = Math.max(0, bot.alertRepathTimer - dt);
       if (bot.flashTimer > 0) {
         bot.flashTimer -= dt;
         if (bot.flashTimer <= 0) bot.model.flash.visible = false;
@@ -585,7 +910,7 @@ export class BotManager {
           bot.forceNav -= dt;
           bot.repathTimer -= dt;
           if (bot.repathTimer <= 0) this._setPathTo(bot, _aim.x, _aim.z);
-          if (this._followPath(bot, diff.speed * 0.95, dt)) {
+          if (this._followPath(bot, ws.speed * 0.95, dt)) {
             desiredVx = _move.x;
             desiredVz = _move.y;
             desiredSpeed = Math.hypot(desiredVx, desiredVz);
@@ -598,12 +923,18 @@ export class BotManager {
             // Lost line of sight: push toward the last seen position using the nav grid
             bot.repathTimer -= dt;
             if (bot.path.length === 0 || bot.repathTimer <= 0) this._setPathTo(bot, bot.lastSeen.x, bot.lastSeen.z);
-            if (this._followPath(bot, diff.speed * 0.94, dt)) {
+            if (this._followPath(bot, ws.speed * 0.94, dt)) {
               desiredVx = _move.x;
               desiredVz = _move.y;
             } else {
-              desiredVx = (dx / Math.max(dist, 0.01)) * diff.speed * 0.7;
-              desiredVz = (dz / Math.max(dist, 0.01)) * diff.speed * 0.7;
+              desiredVx = (dx / Math.max(dist, 0.01)) * ws.speed * 0.7;
+              desiredVz = (dz / Math.max(dist, 0.01)) * ws.speed * 0.7;
+            }
+            if (bot.evadeTimer > 0) {
+              const nx = dx / Math.max(dist, 0.01);
+              const nz = dz / Math.max(dist, 0.01);
+              desiredVx += -nz * bot.strafeDir * ws.speed * 0.45;
+              desiredVz += nx * bot.strafeDir * ws.speed * 0.45;
             }
             desiredSpeed = Math.hypot(desiredVx, desiredVz);
             if (Math.hypot(bot.lastSeen.x - bot.pos.x, bot.lastSeen.z - bot.pos.z) < 1.3) {
@@ -612,40 +943,74 @@ export class BotManager {
               bot.path = [];
             }
           } else {
-            // Visible target: close distance, hold mid-range, strafe constantly
+            // Visible target: weapon-tuned spacing, evasive strafe, and low-HP cover bias
             const nx = dx / Math.max(dist, 0.01);
             const nz = dz / Math.max(dist, 0.01);
+            const lowHp = bot.hp < LOW_HP_THRESHOLD;
             bot.strafeTimer -= dt;
             if (bot.strafeTimer <= 0) {
               bot.strafeDir = Math.random() < 0.5 ? -1 : 1;
-              bot.strafeTimer = rand(0.55, 1.45);
+              bot.strafeTimer = lowHp ? rand(0.4, 0.95) : rand(0.55, 1.45);
             }
             let fwd = Math.sin(this.time * 0.7 + bot.seed) * 0.32;
-            if (dist > 17) fwd = 1;
-            else if (dist < 6.5) fwd = -0.9;
-            const strafe = bot.strafeDir * (bot.reactionTimer > 0 ? 0.75 : 1);
-            // right vector of (nx,nz) is (-nz, nx)? For forward (nx,nz), right = (-nz, nx) in XZ with Y up? Check: forward -Z => (0,-1); right should +X=(1,0): (-nz,nx)=(1,0). Correct.
+            if (dist > ws.idealMax) fwd = 1;
+            else if (dist < ws.idealMin) fwd = -0.9;
+            if (lowHp && dist <= ws.range * 0.92) {
+              fwd = Math.min(fwd, 0.22) - 0.18;
+            }
+            let strafe = bot.strafeDir * (bot.reactionTimer > 0 ? 0.78 : 1.0);
+            if (lowHp) strafe *= 1.24;
+            if (bot.evadeTimer > 0) strafe = bot.strafeDir * 1.42;
+
+            // Right vector in XZ with Y up: forward (nx, nz) => right (-nz, nx)
             const rx = -nz;
             const rz = nx;
-            const sp = diff.speed * (dist < 7 ? 0.82 : 0.96);
-            desiredVx = (nx * fwd + rx * strafe) * sp;
-            desiredVz = (nz * fwd + rz * strafe) * sp;
+            let dirX = nx * fwd + rx * strafe;
+            let dirZ = nz * fwd + rz * strafe;
+
+            if (lowHp) {
+              bot.coverCheckTimer -= dt;
+              if (bot.coverCheckTimer <= 0) {
+                bot.coverCheckTimer = 0.38;
+                this._findNearbyCover(bot, _aim);
+              }
+              if (bot.hasCoverBias) {
+                const cdx = bot.coverPos.x - bot.pos.x;
+                const cdz = bot.coverPos.z - bot.pos.z;
+                const cd = Math.hypot(cdx, cdz);
+                if (cd > 0.75) {
+                  const dLen = Math.hypot(dirX, dirZ) || 1;
+                  dirX = (dirX / dLen) * 0.54 + (cdx / cd) * 0.46;
+                  dirZ = (dirZ / dLen) * 0.54 + (cdz / cd) * 0.46;
+                }
+              }
+            } else {
+              bot.hasCoverBias = false;
+            }
+
+            const moveMag = Math.hypot(dirX, dirZ);
+            const normScale = moveMag > 1.25 ? 1.25 / moveMag : 1;
+            let sp = ws.speed * (dist < ws.idealMin ? 0.85 : 0.96);
+            if (bot.evadeTimer > 0) sp *= 1.14;
+            desiredVx = dirX * normScale * sp;
+            desiredVz = dirZ * normScale * sp;
             desiredSpeed = Math.hypot(desiredVx, desiredVz);
+
             if (bot.reactionTimer > 0) bot.reactionTimer -= dt;
-            // Fire control
-            if (bot.reactionTimer <= 0 && bot.targetVisible && dist <= diff.range && !isShielded(bot.target)) {
+            // Fire control (weapon-tuned range, burst size, fire interval, pause)
+            if (bot.reactionTimer <= 0 && bot.targetVisible && dist <= ws.range && !isShielded(bot.target)) {
               if (bot.burstLeft > 0) {
                 bot.shotTimer -= dt;
                 if (bot.shotTimer <= 0) {
-                  bot.shotTimer = diff.interval * rand(0.94, 1.08);
+                  bot.shotTimer = ws.interval * rand(0.94, 1.08);
                   bot.burstLeft--;
                   this._fire(bot);
-                  if (bot.burstLeft === 0) bot.burstCooldown = diff.burstPause * rand(0.78, 1.25);
+                  if (bot.burstLeft === 0) bot.burstCooldown = ws.burstPause * rand(0.8, 1.22);
                 }
               } else if (bot.burstCooldown > 0) {
                 bot.burstCooldown -= dt;
               } else {
-                bot.burstLeft = Math.floor(rand(diff.burstMin, diff.burstMax + 0.999));
+                bot.burstLeft = Math.floor(rand(ws.burstMin, ws.burstMax + 0.999));
                 bot.shotTimer = 0;
               }
             } else {
@@ -656,9 +1021,10 @@ export class BotManager {
       } else if (bot.state === 'hunt') {
         bot.repathTimer -= dt;
         if (bot.path.length === 0 || bot.repathTimer <= 0) this._setPathTo(bot, bot.lastSeen.x, bot.lastSeen.z);
-        if (this._followPath(bot, diff.speed * 0.92, dt)) {
+        if (this._followPath(bot, ws.speed * 0.92, dt)) {
           desiredVx = _move.x;
           desiredVz = _move.y;
+          desiredSpeed = Math.hypot(desiredVx, desiredVz);
           faceX = desiredVx;
           faceZ = desiredVz;
         } else {
@@ -670,20 +1036,46 @@ export class BotManager {
           bot.path = [];
         }
       } else {
-        // Patrol from cover to cover
+        // Patrol from cover to cover, or pivot to investigate nearby gunfire alerts
         bot.state = 'patrol';
-        if (bot.patrolPause > 0) {
-          bot.patrolPause -= dt;
-        } else if (!bot.path || bot.pathIdx >= bot.path.length) {
-          const p = this._pickPatrolPoint(bot);
-          this._setPathTo(bot, p.x, p.z);
-          bot.patrolPause = rand(0.15, 0.6);
-        }
-        if (this._followPath(bot, diff.speed * 0.64, dt)) {
-          desiredVx = _move.x;
-          desiredVz = _move.y;
-          faceX = desiredVx;
-          faceZ = desiredVz;
+        if (bot.alertTimer > 0) {
+          const adx = bot.alertPos.x - bot.pos.x;
+          const adz = bot.alertPos.z - bot.pos.z;
+          const adist = Math.hypot(adx, adz);
+          if (adist < 2.2) {
+            bot.alertTimer = 0;
+            bot.path = [];
+          } else {
+            if ((!bot.path || bot.pathIdx >= bot.path.length) && bot.alertRepathTimer <= 0) {
+              this._setPathTo(bot, bot.alertPos.x, bot.alertPos.z);
+              bot.alertRepathTimer = 0.75;
+            }
+            if (this._followPath(bot, ws.speed * 0.84, dt)) {
+              desiredVx = _move.x;
+              desiredVz = _move.y;
+              desiredSpeed = Math.hypot(desiredVx, desiredVz);
+              faceX = desiredVx;
+              faceZ = desiredVz;
+            } else {
+              faceX = adx;
+              faceZ = adz;
+            }
+          }
+        } else {
+          if (bot.patrolPause > 0) {
+            bot.patrolPause -= dt;
+          } else if (!bot.path || bot.pathIdx >= bot.path.length) {
+            const p = this._pickPatrolPoint(bot);
+            this._setPathTo(bot, p.x, p.z);
+            bot.patrolPause = rand(0.15, 0.6);
+          }
+          if (this._followPath(bot, ws.speed * 0.64, dt)) {
+            desiredVx = _move.x;
+            desiredVz = _move.y;
+            desiredSpeed = Math.hypot(desiredVx, desiredVz);
+            faceX = desiredVx;
+            faceZ = desiredVz;
+          }
         }
       }
 
@@ -712,11 +1104,12 @@ export class BotManager {
         }
       }
 
-      // Face along the path when moving without a visible target, otherwise face the target
+      // Face along the path / gunfire alert when moving without a visible target, otherwise face the target
       if ((!bot.target || !bot.targetVisible) && faceX !== null) {
         const targetYaw = Math.atan2(-faceX, -faceZ);
         const diffA = wrapAngle(targetYaw - bot.yaw);
-        bot.yaw += clamp(diffA, -diff.turn * 0.85 * dt, diff.turn * 0.85 * dt);
+        const turnRate = bot.alertTimer > 0 ? diff.turn * 1.0 : diff.turn * 0.85;
+        bot.yaw += clamp(diffA, -turnRate * dt, turnRate * dt);
       } else if (faceX !== null) {
         const targetYaw = Math.atan2(-faceX, -faceZ);
         const diffA = wrapAngle(targetYaw - bot.yaw);
@@ -761,6 +1154,8 @@ export class BotManager {
         if (bot.target) {
           getAim(bot.target, _aim);
           this._setPathTo(bot, _aim.x, _aim.z);
+        } else if (bot.alertTimer > 0) {
+          this._setPathTo(bot, bot.alertPos.x, bot.alertPos.z);
         } else {
           const p = this._pickPatrolPoint(bot);
           this._setPathTo(bot, p.x, p.z);

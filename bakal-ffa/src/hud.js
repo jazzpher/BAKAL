@@ -6,9 +6,28 @@
 const $ = (id) => document.getElementById(id);
 const pad2 = (n) => String(n).padStart(2, '0');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const escHtml = (s) =>
+  String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 
 const RIFLE_ICON = `<svg viewBox="0 0 34 14" aria-hidden="true"><path d="M1 6.2h7.6l2.2-2.1h10.4l2.3 2.1h8.2v2.1h-6.6l-1.2 2.2h-3.2l-1.1-2.2h-4.3l-2 5.3h-3.2l1.9-5.3H1V6.2Z" fill="currentColor"/></svg>`;
+const GRENADE_ICON = `<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M7 2h4v2h1.6l1 1.4-1.2.9-.7-.9H11v1.1A5.2 5.2 0 0 1 14 11.2 5 5 0 1 1 4 11.2 5.2 5.2 0 0 1 7 6.5V2Zm2 6.2a3.1 3.1 0 1 0 0 6.2 3.1 3.1 0 0 0 0-6.2Z" fill="currentColor"/></svg>`;
 const STREAK_WORDS = ['', '', '', 'KILLING SPREE', 'RAMPAGE', 'UNSTOPPABLE', 'BAKAL NA BAKAL'];
+
+const CROSSHAIR_STYLES = new Set(['default', 'dot', 'cross']);
+const CROSSHAIR_COLORS = {
+  amber: 'rgba(255, 174, 72, 0.96)',
+  cyan: 'rgba(116, 226, 255, 0.96)',
+  green: 'rgba(92, 255, 134, 0.96)',
+  white: 'rgba(255, 246, 232, 0.96)',
+};
+const PICKUP_KINDS = new Set(['health', 'armor', 'ammo', 'drop']);
+const DMG_ARC_POOL_SIZE = 8;
+const DMG_ARC_DURATION = 0.9;
+const DMG_ARC_SVG = `<svg class="dmg-arc" viewBox="-120 -120 240 240" aria-hidden="true"><path d="M -36 -84 A 91 91 0 0 1 36 -84 L 26 -72 A 76 76 0 0 0 -26 -72 Z" fill="rgba(255, 58, 36, 0.92)"/><path d="M -11 -91 L 0 -106 L 11 -91 Z" fill="#ff7354"/></svg>`;
 
 const RESPAWN_TIPS = [
   'Keep moving. Standing still makes you an easy target.',
@@ -30,23 +49,35 @@ export class HUD {
     this.hpValue = $('hp-value');
     this.hpBar = $('hp-bar');
     this.hpStatus = $('hp-status');
+    this.armorRow = $('armor-row');
+    this.armorBar = $('armor-bar');
+    this.armorValue = $('armor-value');
     this.streakValue = $('streak-value');
     this.timer = $('timer');
     this.leaderName = $('leader-name');
     this.leaderboardRows = $('leaderboard-rows');
     this.killfeed = $('killfeed');
+    this.damageIndicators = $('damage-indicators');
     this.crosshair = $('crosshair');
     this.hitmarker = $('hitmarker');
     this.killBanner = $('kill-banner');
     this.streakBanner = $('streak-banner');
+    this.pickupToast = $('pickup-toast');
     this.hint = $('hint');
     this.spawnShield = $('spawn-shield');
+    this.perfHud = $('perf-hud');
+    this.perfFps = $('perf-fps');
+    this.perfMs = $('perf-ms');
+    this.perfCalls = $('perf-calls');
+    this.perfPreset = $('perf-preset');
     this.weaponMode = $('weapon-mode-text');
     this.hudCaliber = $('hud-caliber');
     this.hudRpm = $('hud-rpm');
     this.hudWeaponName = $('hud-weapon-name');
     this.hudWeaponType = $('hud-weapon-type');
     this.weaponSlots = Array.from(document.querySelectorAll('#weapon-slots .slot-chip'));
+    this.grenadeChip = $('grenade-chip');
+    this.grenadeCount = $('grenade-count');
     this.scopeOverlay = $('scope-overlay');
     this.ammoMag = $('ammo-mag');
     this.ammoReserve = $('ammo-reserve');
@@ -54,6 +85,9 @@ export class HUD {
     this.ammoBlock = document.querySelector('.ammo-block');
     this.reloadStatus = $('reload-status');
     this.accuracyValue = $('accuracy-value');
+    this.scoreboard = $('scoreboard');
+    this.scoreboardRows = $('scoreboard-rows');
+    this.scoreboardFooter = $('scoreboard-footer');
     this.respawnOverlay = $('respawn-overlay');
     this.respawnKiller = $('respawn-killer');
     this.respawnCount = $('respawn-count');
@@ -69,11 +103,16 @@ export class HUD {
     this.endSubtitle = $('end-subtitle');
     this.endStandings = $('end-standings');
     this.endStats = $('end-stats');
+    this.careerStats = $('career-stats');
     this.pause = $('pause');
     this.menu = $('menu');
     this.loading = $('loading');
 
     this._cache = {};
+    this._lastArmor = null;
+    this._armorFlashTimer = null;
+    this._grenadePulseTimer = null;
+    this._toastTimer = null;
     this._hintTimer = null;
     this._startTimer = null;
     this._bannerTimer = null;
@@ -84,6 +123,22 @@ export class HUD {
     this._radarColliders = null;
     this._radarBgCanvas = this._buildRadarBg();
     this._radarRimCanvas = this._buildRadarRim();
+    this._dmgArcs = this._buildDamageArcPool();
+  }
+
+  _buildDamageArcPool() {
+    const pool = [];
+    if (!this.damageIndicators) return pool;
+    this.damageIndicators.replaceChildren();
+    for (let i = 0; i < DMG_ARC_POOL_SIZE; i++) {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = DMG_ARC_SVG;
+      const el = wrap.firstElementChild;
+      el.style.opacity = '0';
+      this.damageIndicators.appendChild(el);
+      pool.push({ el, active: false, angle: 0, age: 0, duration: DMG_ARC_DURATION, intensity: 1 });
+    }
+    return pool;
   }
 
   _buildRadarBg() {
@@ -141,6 +196,7 @@ export class HUD {
   setHudVisible(v) {
     this.hud.classList.toggle('is-hidden', !v);
     this.tags.style.display = v ? 'block' : 'none';
+    if (!v) this.setScoreboardVisible(false);
   }
 
   setPlayingChrome(on) {
@@ -151,9 +207,19 @@ export class HUD {
     this.killfeed.replaceChildren();
   }
 
+  clearDamageIndicators() {
+    for (let i = 0; i < this._dmgArcs.length; i++) {
+      const s = this._dmgArcs[i];
+      s.active = false;
+      s.age = 0;
+      s.el.style.opacity = '0';
+    }
+  }
+
   resetForMatch() {
     this.clearFeed();
-    this.killBanner.classList.remove('is-active');
+    this.clearDamageIndicators();
+    this.killBanner.classList.remove('is-active', 'has-multi');
     this.streakBanner.classList.remove('is-active');
     this.hitmarker.classList.remove('is-active', 'is-head', 'is-kill');
     this.crosshair.classList.remove('is-hit', 'is-head');
@@ -163,7 +229,16 @@ export class HUD {
     this.damageFlash.style.opacity = '0';
     if (this.scopeOverlay) this.scopeOverlay.style.opacity = '0';
     this.hideHint();
+    this.hidePickupToast();
+    this.setScoreboardVisible(false);
     this.spawnShield.classList.add('is-hidden');
+    clearTimeout(this._armorFlashTimer);
+    clearTimeout(this._grenadePulseTimer);
+    if (this.armorRow) this.armorRow.classList.remove('is-hit', 'is-break', 'has-armor');
+    if (this.armorBar) this.armorBar.style.width = '0%';
+    if (this.armorValue) this.armorValue.textContent = '0';
+    if (this.grenadeChip) this.grenadeChip.classList.remove('is-pulse', 'is-empty');
+    this._lastArmor = null;
     this._cache = {};
     this._radarTime = -1;
   }
@@ -181,6 +256,17 @@ export class HUD {
     this._cache.reserve = -1;
     this._cache.mode = '';
     this._cache.reloadStatus = '';
+  }
+
+  setCrosshairStyle(style = 'default', color = 'white') {
+    if (!this.crosshair) return;
+    const st = CROSSHAIR_STYLES.has(style) ? style : 'default';
+    const col = Object.prototype.hasOwnProperty.call(CROSSHAIR_COLORS, color) ? color : 'white';
+    this.crosshair.classList.remove('ch-style-default', 'ch-style-dot', 'ch-style-cross');
+    this.crosshair.classList.add(`ch-style-${st}`);
+    this.crosshair.style.setProperty('--ch-color', CROSSHAIR_COLORS[col]);
+    this.crosshair.dataset.chStyle = st;
+    this.crosshair.dataset.chColor = col;
   }
 
   showMatchStart() {
@@ -214,11 +300,160 @@ export class HUD {
     this.hint.classList.remove('is-visible', 'is-warn');
   }
 
+  showPickupToast(text, kind = 'drop', duration = 2.2) {
+    const el = this.pickupToast;
+    if (!el) return;
+    clearTimeout(this._toastTimer);
+    const k = PICKUP_KINDS.has(kind) ? kind : 'drop';
+    el.textContent = String(text ?? '');
+    el.classList.remove('is-visible', 'is-health', 'is-armor', 'is-ammo', 'is-drop');
+    el.classList.add(`is-${k}`);
+    el.dataset.kind = k;
+    void el.offsetWidth;
+    el.classList.add('is-visible');
+    if (duration > 0) {
+      this._toastTimer = setTimeout(() => el.classList.remove('is-visible'), duration * 1000);
+    }
+  }
+
+  hidePickupToast() {
+    clearTimeout(this._toastTimer);
+    if (this.pickupToast) this.pickupToast.classList.remove('is-visible');
+  }
+
+  showDamageDirection(relAngleRad, intensity = 1) {
+    if (!this._dmgArcs.length) return;
+    const raw = Number(relAngleRad);
+    const ang = Number.isFinite(raw) ? Math.atan2(Math.sin(raw), Math.cos(raw)) : 0;
+    const inten = clamp(Number.isFinite(intensity) ? intensity : 1, 0.25, 1.5);
+
+    let slot = null;
+    for (let i = 0; i < this._dmgArcs.length; i++) {
+      const s = this._dmgArcs[i];
+      if (!s.active) continue;
+      const diff = Math.abs(Math.atan2(Math.sin(ang - s.angle), Math.cos(ang - s.angle)));
+      if (diff < 0.28) {
+        slot = s;
+        break;
+      }
+    }
+    if (!slot) {
+      for (let i = 0; i < this._dmgArcs.length; i++) {
+        if (!this._dmgArcs[i].active) {
+          slot = this._dmgArcs[i];
+          break;
+        }
+      }
+    }
+    if (!slot) {
+      slot = this._dmgArcs[0];
+      for (let i = 1; i < this._dmgArcs.length; i++) {
+        if (this._dmgArcs[i].age > slot.age) slot = this._dmgArcs[i];
+      }
+    }
+
+    const wasActive = slot.active;
+    slot.active = true;
+    slot.angle = ang;
+    slot.age = 0;
+    slot.duration = DMG_ARC_DURATION;
+    slot.intensity = wasActive ? Math.max(slot.intensity, inten) : inten;
+
+    const alpha = clamp(0.45 + slot.intensity * 0.55, 0, 1);
+    slot.el.style.opacity = alpha.toFixed(3);
+    slot.el.style.transform = `rotate(${ang.toFixed(4)}rad) scale(1.075)`;
+  }
+
+  tick(dt) {
+    if (!Number.isFinite(dt) || dt <= 0) return;
+    for (let i = 0; i < this._dmgArcs.length; i++) {
+      const s = this._dmgArcs[i];
+      if (!s.active) continue;
+      s.age += dt;
+      if (s.age >= s.duration) {
+        s.active = false;
+        s.age = 0;
+        s.el.style.opacity = '0';
+      } else {
+        const t = clamp(s.age / s.duration, 0, 1);
+        const alpha = clamp(Math.pow(1 - t, 1.35) * (0.45 + s.intensity * 0.55), 0, 1);
+        const sc = 1 + (1 - Math.min(1, t * 5.5)) * 0.075;
+        s.el.style.opacity = alpha.toFixed(3);
+        s.el.style.transform = `rotate(${s.angle.toFixed(4)}rad) scale(${sc.toFixed(3)})`;
+      }
+    }
+  }
+
   setDamageFlash(v) {
     const s = v > 0.01 ? v.toFixed(2) : '0';
     if (this._cache.damage !== s) {
       this._cache.damage = s;
       this.damageFlash.style.opacity = s;
+    }
+  }
+
+  setPerfVisible(on) {
+    if (!this.perfHud) return;
+    const vis = !!on;
+    this.perfHud.classList.toggle('is-hidden', !vis);
+    this.perfHud.setAttribute('aria-hidden', String(!vis));
+  }
+
+  updatePerf({ fps = 0, frameMs = 0, calls = 0, preset = '' } = {}) {
+    if (!this.perfHud) return;
+    const fpsNum = Math.round(Number(fps) || 0);
+    const fpsStr = String(fpsNum);
+    if (this.perfFps && this._cache.perfFps !== fpsStr) {
+      this._cache.perfFps = fpsStr;
+      this.perfFps.textContent = fpsStr;
+      this.perfFps.className = fpsNum >= 55 ? 'is-good' : fpsNum >= 35 ? 'is-warn' : 'is-bad';
+    }
+    const msStr = (Number(frameMs) || 0).toFixed(1);
+    if (this.perfMs && this._cache.perfMs !== msStr) {
+      this._cache.perfMs = msStr;
+      this.perfMs.textContent = msStr;
+    }
+    const callsStr = String(Math.round(Number(calls) || 0));
+    if (this.perfCalls && this._cache.perfCalls !== callsStr) {
+      this._cache.perfCalls = callsStr;
+      this.perfCalls.textContent = callsStr;
+    }
+    const presetStr = String(preset || 'HIGH').toUpperCase();
+    if (this.perfPreset && this._cache.perfPreset !== presetStr) {
+      this._cache.perfPreset = presetStr;
+      this.perfPreset.textContent = presetStr;
+    }
+  }
+
+  flashArmor(broken = false) {
+    const row = this.armorRow;
+    if (!row) return;
+    clearTimeout(this._armorFlashTimer);
+    row.classList.remove('is-hit', 'is-break');
+    void row.offsetWidth;
+    const cls = broken ? 'is-break' : 'is-hit';
+    row.classList.add(cls);
+    this._armorFlashTimer = setTimeout(() => row.classList.remove('is-hit', 'is-break'), broken ? 500 : 300);
+  }
+
+  updateGrenades(count, max = 2) {
+    const c = Math.max(0, Math.floor(Number(count) || 0));
+    const m = Math.max(1, Math.floor(Number(max) || 2));
+    if (this._cache.grenades !== c) {
+      const prev = this._cache.grenades;
+      this._cache.grenades = c;
+      if (this.grenadeCount) this.grenadeCount.textContent = String(c);
+      if (this.grenadeChip) {
+        this.grenadeChip.classList.toggle('is-empty', c <= 0);
+        this.grenadeChip.dataset.max = String(m);
+        if (prev !== undefined) {
+          clearTimeout(this._grenadePulseTimer);
+          this.grenadeChip.classList.remove('is-pulse');
+          void this.grenadeChip.offsetWidth;
+          this.grenadeChip.classList.add('is-pulse');
+          this._grenadePulseTimer = setTimeout(() => this.grenadeChip.classList.remove('is-pulse'), 300);
+        }
+      }
     }
   }
 
@@ -232,6 +467,21 @@ export class HUD {
       this.hpBar.style.width = `${clamp(player.hp, 0, 100)}%`;
       this.hpBar.classList.toggle('is-low', player.hp < 35);
     }
+
+    const maxArmor = Number(player.maxArmor) > 0 ? player.maxArmor : 50;
+    const rawArmor = clamp(Number(player.armor) || 0, 0, maxArmor);
+    const armor = Math.max(0, Math.ceil(rawArmor));
+    if (this._lastArmor !== null && rawArmor < this._lastArmor && player.alive) {
+      this.flashArmor(rawArmor <= 0 && this._lastArmor > 0);
+    }
+    this._lastArmor = rawArmor;
+    if (this._cache.armor !== armor) {
+      this._cache.armor = armor;
+      if (this.armorValue) this.armorValue.textContent = String(armor);
+      if (this.armorBar) this.armorBar.style.width = `${clamp((rawArmor / maxArmor) * 100, 0, 100)}%`;
+      if (this.armorRow) this.armorRow.classList.toggle('has-armor', armor > 0);
+    }
+
     let status = 'COMBAT READY';
     let cls = '';
     if (!player.alive) {
@@ -372,15 +622,15 @@ export class HUD {
     }
   }
 
-  /* ----------------------------- Standings ----------------------------- */
+  /* ----------------------------- Standings & Scoreboard ----------------------------- */
 
   updateLeaderboard(standings) {
     const html = standings
       .map((c, i) => {
         const you = c.kind === 'player';
-        return `<div class="lb-row${you ? ' is-you' : ''}" style="--c:${c.color}">
+        return `<div class="lb-row${you ? ' is-you' : ''}" style="--c:${escHtml(c.color || '#ffb35f')}">
           <span class="lb-rank">${pad2(i + 1)}</span>
-          <span class="lb-name"><i class="lb-dot"></i>${you ? 'YOU' : c.name}</span>
+          <span class="lb-name"><i class="lb-dot"></i>${you ? 'YOU' : escHtml(c.name)}</span>
           <span class="lb-kills">${c.kills}</span>
           <span class="lb-deaths">D ${c.deaths}</span>
         </div>`;
@@ -396,9 +646,68 @@ export class HUD {
     }
   }
 
+  setScoreboardVisible(on) {
+    if (!this.scoreboard) return;
+    const vis = !!on;
+    this.scoreboard.classList.toggle('is-hidden', !vis);
+    this.scoreboard.setAttribute('aria-hidden', String(!vis));
+  }
+
+  updateScoreboard(standings = [], playerStats = null) {
+    if (!this.scoreboardRows) return;
+    const activePlayerWeapon =
+      (playerStats && (playerStats.weaponName || playerStats.weapon)) ||
+      (this.hudWeaponName && this.hudWeaponName.textContent) ||
+      'KALASAG-47';
+
+    const rowsHtml = standings
+      .map((c, i) => {
+        const you = c.kind === 'player';
+        const dead = c.alive === false;
+        const kills = Number(c.kills) || 0;
+        const deaths = Number(c.deaths) || 0;
+        const kd = (deaths === 0 ? kills : kills / deaths).toFixed(2);
+        const streakVal = Number(c.streak ?? (you && playerStats ? playerStats.streak : 0)) || 0;
+        const weapon = c.weaponName || c.weapon || (you ? activePlayerWeapon : 'KALASAG-47');
+        const color = c.color || (you ? '#ffb35f' : '#ff6b4a');
+        return `<div class="sb-row${you ? ' is-you' : ''}${dead ? ' is-dead' : ''}" role="row" style="--c:${escHtml(color)}">
+          <span class="sb-rank" role="cell">${pad2(i + 1)}</span>
+          <span class="sb-fighter" role="cell"><i class="sb-dot"></i>${you ? 'YOU' : escHtml(c.name || 'BOT')}</span>
+          <span class="sb-weapon" role="cell">${escHtml(weapon)}</span>
+          <span class="sb-kills num" role="cell">${kills}</span>
+          <span class="sb-deaths num" role="cell">${deaths}</span>
+          <span class="sb-kd num" role="cell">${kd}</span>
+          <span class="sb-streak num${streakVal <= 0 ? ' is-zero' : ''}" role="cell">${streakVal}</span>
+        </div>`;
+      })
+      .join('');
+    this.scoreboardRows.innerHTML = rowsHtml;
+
+    if (this.scoreboardFooter) {
+      if (playerStats && typeof playerStats === 'object') {
+        const bits = [];
+        const acc = Number.isFinite(playerStats.accuracy)
+          ? Math.round(playerStats.accuracy)
+          : playerStats.shots > 0
+            ? Math.round(((playerStats.hits || 0) / playerStats.shots) * 100)
+            : null;
+        if (acc !== null) bits.push(`<span>ACCURACY <b>${acc}%</b></span>`);
+        const hs = playerStats.headshotKills ?? playerStats.headshots;
+        if (Number.isFinite(hs)) bits.push(`<span>HEADSHOTS <b>${hs}</b></span>`);
+        if (Number.isFinite(playerStats.damageDealt)) bits.push(`<span>DAMAGE <b>${Math.round(playerStats.damageDealt)}</b></span>`);
+        if (Number.isFinite(playerStats.bestStreak)) bits.push(`<span>BEST STREAK <b>${playerStats.bestStreak}</b></span>`);
+        this.scoreboardFooter.innerHTML = bits.length
+          ? `${bits.join('')}<span>HOLD TAB // CLOSE ON RELEASE</span>`
+          : 'HOLD TAB // LIVE MATCH TELEMETRY';
+      } else {
+        this.scoreboardFooter.textContent = 'HOLD TAB // LIVE MATCH TELEMETRY';
+      }
+    }
+  }
+
   /* ----------------------------- Kill feedback ----------------------------- */
 
-  addFeed(killer, victim, info, player) {
+  addFeed(killer, victim, info = {}, player) {
     const kIsYou = killer && killer.kind === 'player';
     const vIsYou = victim && victim.kind === 'player';
     const isYou = kIsYou || vIsYou;
@@ -406,10 +715,11 @@ export class HUD {
     item.className = `feed-item${isYou ? ' is-you' : ''}${info.headshot ? ' is-head' : ''}`;
     if (killer) item.style.setProperty('--k', killer.color);
     if (victim) item.style.setProperty('--v', victim.color);
-    const kName = killer ? (kIsYou ? 'YOU' : killer.name) : 'THE YARD';
-    const vName = victim ? (vIsYou ? 'YOU' : victim.name) : '—';
-    const gunLabel = info.headshot ? 'HEADSHOT' : (info.weaponName || 'KALASAG-47');
-    item.innerHTML = `<span class="feed-killer">${kName}</span><span class="feed-icon">${RIFLE_ICON}</span><span class="feed-victim">${vName}</span><span class="feed-gun">${gunLabel}</span>`;
+    const kName = killer ? (kIsYou ? 'YOU' : escHtml(killer.name)) : 'THE YARD';
+    const vName = victim ? (vIsYou ? 'YOU' : escHtml(victim.name)) : '—';
+    const gunLabel = info.headshot ? 'HEADSHOT' : escHtml(info.weaponName || 'KALASAG-47');
+    const isGrenade = !!(info.grenade || info.weaponId === 'grenade' || /frag|grenade/i.test(info.weaponName || ''));
+    item.innerHTML = `<span class="feed-killer">${kName}</span><span class="feed-icon">${isGrenade ? GRENADE_ICON : RIFLE_ICON}</span><span class="feed-victim">${vName}</span><span class="feed-gun">${gunLabel}</span>`;
     this.killfeed.appendChild(item);
     while (this.killfeed.children.length > 5) this.killfeed.firstElementChild.remove();
     setTimeout(() => item.isConnected && item.classList.add('is-fade'), 6000);
@@ -433,16 +743,23 @@ export class HUD {
     this._crossTimer = setTimeout(() => ch.classList.remove('is-hit', 'is-head'), 130);
   }
 
-  showKillBanner(victimName, headshot, streak, bonusRounds = 30) {
+  showKillBanner(victimName, headshot, streak, bonusRounds = 30, multiKill = 0) {
     const el = this.killBanner;
     clearTimeout(this._bannerTimer);
-    el.classList.remove('is-active');
-    el.innerHTML = `<div class="kb-kicker">TARGET DOWN // ${headshot ? 'HEADSHOT' : 'ELIMINATED'}</div>
-      <div class="kb-name"><b>${victimName}</b> DOWN</div>
+    el.classList.remove('is-active', 'has-multi');
+    const mk = Math.floor(Number(multiKill) || 0);
+    let medalHtml = '';
+    if (mk >= 2) {
+      const medalLabel = mk === 2 ? 'DOUBLE KILL' : mk === 3 ? 'TRIPLE KILL' : mk === 4 ? 'QUAD KILL' : 'MULTI-KILL';
+      medalHtml = `<div class="kb-medal${mk >= 3 ? ' is-high' : ''}">${medalLabel}</div>`;
+      el.classList.add('has-multi');
+    }
+    el.innerHTML = `${medalHtml}<div class="kb-kicker">TARGET DOWN // ${headshot ? 'HEADSHOT' : 'ELIMINATED'}</div>
+      <div class="kb-name"><b>${escHtml(victimName)}</b> DOWN</div>
       <div class="kb-extra">+${bonusRounds} RDS // STREAK ${streak}</div>`;
     void el.offsetWidth;
     el.classList.add('is-active');
-    this._bannerTimer = setTimeout(() => el.classList.remove('is-active'), 1950);
+    this._bannerTimer = setTimeout(() => el.classList.remove('is-active', 'has-multi'), 1950);
   }
 
   showStreakBanner(streak) {
@@ -484,7 +801,27 @@ export class HUD {
 
   /* ----------------------------- End screen ----------------------------- */
 
-  showEnd({ victory, kicker, title, subtitle, standings, stats, player }) {
+  updateCareer(career) {
+    if (!this.careerStats) return;
+    if (!career || typeof career !== 'object') {
+      this.careerStats.classList.add('is-hidden');
+      return;
+    }
+    const matches = Number(career.matches ?? career.games ?? 0) || 0;
+    const wins = Number(career.wins ?? 0) || 0;
+    const kills = Number(career.kills ?? career.careerKills ?? career.totalKills ?? 0) || 0;
+    const bestStreak = Number(career.bestStreak ?? career.streak ?? 0) || 0;
+    this.careerStats.innerHTML = `<div class="career-label"><span>CAREER RECORD</span><small>LIFETIME</small></div>
+      <div class="career-cells">
+        <div class="career-cell"><b>${matches}</b><span>MATCHES</span></div>
+        <div class="career-cell is-accent"><b>${wins}</b><span>WINS</span></div>
+        <div class="career-cell"><b>${kills}</b><span>CAREER KILLS</span></div>
+        <div class="career-cell"><b>${bestStreak}</b><span>BEST STREAK</span></div>
+      </div>`;
+    this.careerStats.classList.remove('is-hidden');
+  }
+
+  showEnd({ victory, kicker, title, subtitle, standings, stats, player, career }) {
     this.endShell.classList.toggle('is-defeat', !victory);
     this.endKicker.innerHTML = `<span class="live-dot${victory ? '' : ' is-muted'}"></span> ${kicker}`;
     this.endTitle.textContent = title;
@@ -492,17 +829,18 @@ export class HUD {
     this.endStandings.innerHTML = standings
       .map((c, i) => {
         const you = c.kind === 'player';
-        return `<div class="end-row${you ? ' is-you' : ''}" style="--c:${c.color}">
+        return `<div class="end-row${you ? ' is-you' : ''}" style="--c:${escHtml(c.color || '#ffb35f')}">
           <span class="end-rank">${pad2(i + 1)}</span>
-          <span class="end-name"><i class="end-dot"></i>${you ? 'YOU' : c.name}<small>${you ? 'PLAYER' : 'BOT'}</small></span>
+          <span class="end-name"><i class="end-dot"></i>${you ? 'YOU' : escHtml(c.name)}<small>${you ? 'PLAYER' : 'BOT'}</small></span>
           <span class="end-kills">${c.kills}<small>KILLS</small></span>
           <span class="end-deaths">${c.deaths} DEATHS</span>
         </div>`;
       })
       .join('');
     this.endStats.innerHTML = stats
-      .map((s) => `<div class="stat-cell${s.accent ? ' is-accent' : ''}"><b>${s.value}</b><span>${s.label}</span></div>`)
+      .map((s) => `<div class="stat-cell${s.accent ? ' is-accent' : ''}"><b>${escHtml(s.value)}</b><span>${escHtml(s.label)}</span></div>`)
       .join('');
+    if (career) this.updateCareer(career);
     this.end.classList.remove('is-hidden');
   }
 
@@ -512,7 +850,21 @@ export class HUD {
 
   /* ----------------------------- Radar ----------------------------- */
 
-  drawRadar(player, ps, bots, colliders, time) {
+  updateRadar(player, ps, bots, colliders, timeOrExtras = {}, maybeExtras = null) {
+    return this.drawRadar(player, ps, bots, colliders, timeOrExtras, maybeExtras);
+  }
+
+  drawRadar(player, ps, bots, colliders, timeOrExtras, maybeExtras) {
+    let time;
+    let extras;
+    if (typeof timeOrExtras === 'number') {
+      time = timeOrExtras;
+      extras = maybeExtras || {};
+    } else {
+      extras = timeOrExtras || {};
+      time = typeof extras.time === 'number' ? extras.time : (typeof performance !== 'undefined' ? performance.now() * 0.001 : 0);
+    }
+
     if (this._radarTime >= 0 && time - this._radarTime < 0.033 && time >= this._radarTime) return;
     this._radarTime = time;
 
@@ -600,6 +952,84 @@ export class HUD {
     }
     ctx.restore();
 
+    // Tactical pickups (medkits, armor vests, ammo crates, kill-drops)
+    const pickups = extras && extras.pickups;
+    if (pickups && pickups.length) {
+      for (let i = 0; i < pickups.length; i++) {
+        const p = pickups[i];
+        if (!p || p.active === false) continue;
+        const ix = p.pos ? p.pos.x : p.x;
+        const iz = p.pos ? p.pos.z : p.z;
+        const dx = ix - px;
+        const dz = iz - pz;
+        const dist = Math.hypot(dx, dz);
+        let sx = (dx * cs - dz * sn) * scale;
+        let sy = (dx * sn + dz * cs) * scale;
+        let alpha = 0.92;
+        if (dist * scale > R - 7) {
+          const k = (R - 7) / (dist * scale);
+          sx *= k;
+          sy *= k;
+          alpha = 0.42;
+        }
+        const bx = C + sx;
+        const by = C + sy;
+        ctx.globalAlpha = alpha;
+        if (p.type === 'health') {
+          ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+          ctx.lineWidth = 3.4;
+          ctx.beginPath();
+          ctx.moveTo(bx - 3.6, by);
+          ctx.lineTo(bx + 3.6, by);
+          ctx.moveTo(bx, by - 3.6);
+          ctx.lineTo(bx, by + 3.6);
+          ctx.stroke();
+          ctx.strokeStyle = '#4ee38b';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(bx - 3.4, by);
+          ctx.lineTo(bx + 3.4, by);
+          ctx.moveTo(bx, by - 3.4);
+          ctx.lineTo(bx, by + 3.4);
+          ctx.stroke();
+        } else if (p.type === 'armor') {
+          ctx.beginPath();
+          ctx.moveTo(bx, by - 4.4);
+          ctx.lineTo(bx + 4.4, by);
+          ctx.lineTo(bx, by + 4.4);
+          ctx.lineTo(bx - 4.4, by);
+          ctx.closePath();
+          ctx.fillStyle = '#84dcff';
+          ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+          ctx.lineWidth = 1.1;
+          ctx.fill();
+          ctx.stroke();
+        } else if (p.type === 'ammo') {
+          ctx.fillStyle = '#ffb44f';
+          ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+          ctx.lineWidth = 1.1;
+          ctx.fillRect(bx - 3, by - 3, 6, 6);
+          ctx.strokeRect(bx - 3, by - 3, 6, 6);
+        } else {
+          // Kill-drop glowing white/amber dot
+          ctx.globalAlpha = alpha * 0.36;
+          ctx.beginPath();
+          ctx.arc(bx, by, 6.2, 0, Math.PI * 2);
+          ctx.fillStyle = '#ffcf72';
+          ctx.fill();
+          ctx.globalAlpha = alpha;
+          ctx.beginPath();
+          ctx.arc(bx, by, 2.8, 0, Math.PI * 2);
+          ctx.fillStyle = '#fff8e6';
+          ctx.strokeStyle = '#ffb44f';
+          ctx.lineWidth = 1.1;
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
+
     // Bot blips (cheap translucent halo instead of expensive shadowBlur)
     for (let i = 0; i < bots.length; i++) {
       const bot = bots[i];
@@ -640,6 +1070,57 @@ export class HUD {
         ctx.stroke();
       }
       ctx.globalAlpha = 1;
+    }
+
+    // Active grenades (pulsing red danger ring warning)
+    const grenades = extras && extras.grenades;
+    if (grenades && grenades.length) {
+      for (let i = 0; i < grenades.length; i++) {
+        const g = grenades[i];
+        if (!g) continue;
+        const gx = g.pos ? g.pos.x : g.x;
+        const gz = g.pos ? g.pos.z : g.z;
+        const dx = gx - px;
+        const dz = gz - pz;
+        const dist = Math.hypot(dx, dz);
+        let sx = (dx * cs - dz * sn) * scale;
+        let sy = (dx * sn + dz * cs) * scale;
+        let alpha = 1;
+        if (dist * scale > R - 8) {
+          const k = (R - 8) / (dist * scale);
+          sx *= k;
+          sy *= k;
+          alpha = 0.65;
+        }
+        const bx = C + sx;
+        const by = C + sy;
+        const fuseRatio = clamp(Number.isFinite(g.fuseRatio) ? g.fuseRatio : 0.5, 0, 1);
+        const pulse = 0.5 + 0.5 * Math.sin(time * (10 + (1 - fuseRatio) * 18));
+        const ringR = 5.2 + pulse * 5.8;
+
+        ctx.globalAlpha = alpha * (0.28 + pulse * 0.2);
+        ctx.beginPath();
+        ctx.arc(bx, by, ringR, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff3824';
+        ctx.fill();
+
+        ctx.globalAlpha = alpha * (0.65 + pulse * 0.35);
+        ctx.strokeStyle = '#ff4b36';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(bx, by, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.arc(bx, by, 2.6, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff0d8';
+        ctx.strokeStyle = '#ff3520';
+        ctx.lineWidth = 1.1;
+        ctx.fill();
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
     }
 
     // Player arrow at the centre (translucent glow halo instead of shadowBlur)
