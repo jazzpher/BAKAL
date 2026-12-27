@@ -25,6 +25,7 @@ export function addDrum(ctx, x, z, colorKey, fire = false) {
   const ringGeo = mergeGeometries([torusAt(0.365, 0.022, 0.22, 6, 18), torusAt(0.365, 0.022, 0.78, 6, 18), torusAt(0.365, 0.026, 1.025, 6, 18)], false);
   const rings = new THREE.Mesh(ringGeo, ctx.mats.drumRing);
   rings.castShadow = true;
+  rings.receiveShadow = true;
   group.add(rings);
 
   const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.335, 0.335, 0.022, 18), fire ? ctx.mats.fireCore : ctx.mats.drumLid);

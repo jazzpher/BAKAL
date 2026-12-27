@@ -6,6 +6,7 @@ import { addContainer, addBarrier } from './world/props.js';
 import { createCatwalks } from './world/catwalks.js';
 import { addDrum, addLampPost, addFurnace, addGroundGlow } from './world/machines.js';
 import { DestructibleManager } from './destructibles.js';
+import { HazardManager } from './hazards.js';
 import { raycastWorld, isCircleFree } from './physics.js';
 import { mulberry32 } from './textures.js';
 import { mergeRigidMeshes, mergeTintedRigidMeshes } from './bake.js';
@@ -497,6 +498,38 @@ export function createWorld(scene, renderer, textures) {
 
   const destructibles = new DestructibleManager(scene, textures, colliders, crateDefs);
 
+  /* ----------------------------- Explosive hazard barrels ----------------------------- */
+  const barrelSlots = [
+    // Chain pair 1 (West-Center)
+    { primary: [-4.4, -4.8], fallbacks: [[-4.8, -5.6], [-3.8, -4.4]] },
+    { primary: [-5.35, -5.4], fallbacks: [[-5.75, -6.2], [-4.75, -3.9]] },
+    // Chain pair 2 (Southeast Depot)
+    { primary: [7.2, 13.6], fallbacks: [[6.8, 12.8], [7.6, 12.4]] },
+    { primary: [8.15, 13.0], fallbacks: [[7.8, 12.1], [8.5, 12.2]] },
+    // North A flank (adjacent to crate (3.6, -21.8))
+    { primary: [5.2, -20.4], fallbacks: [[5.4, -19.8], [4.9, -21.2]] },
+    // Furnace Core B flank
+    { primary: [8.8, -4.6], fallbacks: [[9.4, -4.8], [8.4, -3.6]] },
+    // Northwest ramp choke
+    { primary: [-13.6, -11.4], fallbacks: [[-13.0, -10.8], [-14.2, -10.8]] },
+    // Southwest container choke
+    { primary: [-12.2, 11.4], fallbacks: [[-12.6, 10.6], [-11.4, 10.8]] },
+  ];
+  const barrelDefs = [];
+  for (let i = 0; i < barrelSlots.length; i++) {
+    const slot = barrelSlots[i];
+    let chosen = slot.primary;
+    const candidates = [slot.primary, ...slot.fallbacks];
+    for (const [bx, bz] of candidates) {
+      if (isCircleFree(bx, bz, 0.5, colliders, 29.0)) {
+        chosen = [bx, bz];
+        break;
+      }
+    }
+    barrelDefs.push({ x: chosen[0], z: chosen[1], y: 0, rotY: (i * 1.17) % (Math.PI * 2) });
+  }
+  const hazards = new HazardManager(scene, textures, colliders, barrelDefs);
+
   /* ----------------------------- Spawn points ----------------------------- */
   const rawSpawns = [
     [0, 26.6],
@@ -567,7 +600,7 @@ export function createWorld(scene, renderer, textures) {
   // Batch static arena, skyline, catwalks, and furnace meshes by material. Only live
   // animated meshes (molten disk, beacons marked noBake, sprites, sparks, sky
   // dome, floating dust) stay unmerged.
-  const bakeSkip = new Set([sky.sky, sky.moon, sky.moonHalo, dust, destructibles.woodMesh, destructibles.strapMesh, destructibles.plankMesh]);
+  const bakeSkip = new Set([sky.sky, sky.moon, sky.moonHalo, dust, destructibles.woodMesh, destructibles.strapMesh, destructibles.plankMesh, hazards.barrelMesh]);
   mergeRigidMeshes(scene, bakeSkip);
   mergeTintedRigidMeshes(scene, bakeSkip);
 
@@ -607,6 +640,7 @@ export function createWorld(scene, renderer, textures) {
     colliders,
     spawnPoints,
     destructibles,
+    hazards,
     catwalks,
     update,
     setQualityPreset,

@@ -138,6 +138,7 @@ export function createArenaShell(ctx) {
   factory.add(parapet);
   const penthouse = new THREE.Mesh(new THREE.BoxGeometry(12.5, 2.3, 4.6), mats.facade);
   penthouse.position.set(-5.2, 12.2, -36.0);
+  penthouse.receiveShadow = true;
   factory.add(penthouse);
   const pentRoof = new THREE.Mesh(new THREE.BoxGeometry(12.9, 0.25, 4.95), mats.column);
   pentRoof.position.set(-5.2, 13.44, -36.0);

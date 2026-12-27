@@ -137,6 +137,8 @@ export class AudioEngine {
     this.whizBuffers = [];
     this.woodHitBuffers = [];
     this.woodBreakBuffers = [];
+    this.barrelHissBuffers = [];
+    this.smokePopBuffers = [];
     this._explosionIdx = 0;
     this._throwIdx = 0;
     this._bounceIdx = 0;
@@ -148,6 +150,7 @@ export class AudioEngine {
     this._lastSlideTime = 0;
     this._lastWhizTime = 0;
     this._lastWoodHitTime = 0;
+    this._lastSuppressTime = 0;
     this.activeExplosions = 0;
     this.activeWhizzes = 0;
   }
@@ -272,6 +275,8 @@ export class AudioEngine {
     for (let i = 0; i < 2; i++) this.woodHitBuffers.push(this._synthWoodHit(41801 + i * 3517));
     this.woodBreakBuffers = [];
     for (let i = 0; i < 2; i++) this.woodBreakBuffers.push(this._synthWoodBreak(47209 + i * 6211));
+    this.barrelHissBuffers = [this._synthBarrelHiss(51823)];
+    this.smokePopBuffers = [this._synthSmokePop(56377)];
 
     this._startAmbient();
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
@@ -1296,6 +1301,58 @@ export class AudioEngine {
     return buf;
   }
 
+  _synthBarrelHiss(seed) {
+    const sr = this.ctx.sampleRate;
+    const dur = 0.75;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rng = mulberry32(seed);
+    const hissBP = new Biquad(sr, 'bp', 2400, 0.9);
+    const sizzleHP = new Biquad(sr, 'hp', 4800, 0.7);
+    const bodyLP = new Biquad(sr, 'lp', 420, 0.8);
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+      const ramp = Math.min(1, t / 0.04) * (0.65 + 0.55 * (t / dur));
+      const flutter = 0.78 + 0.22 * Math.sin(t * 78) + 0.14 * Math.sin(t * 143);
+      const val = (hissBP.process(w) * 1.15 + sizzleHP.process(w) * 0.55 + bodyLP.process(w) * 0.65) * ramp * flutter;
+      const fade = t > dur - 0.03 ? Math.max(0, (dur - t) / 0.03) : 1;
+      outL[i] = softClip(val * 1.2, 1.3) * fade;
+      outR[i] = softClip(val * (0.94 + rng() * 0.12) * 1.2, 1.3) * fade;
+    }
+    sanitizeAndNormalize([outL, outR], 0.92);
+    return buf;
+  }
+
+  _synthSmokePop(seed) {
+    const sr = this.ctx.sampleRate;
+    const dur = 0.9;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rng = mulberry32(seed);
+    const rushBP = new Biquad(sr, 'bp', 1450, 0.75);
+    const airHP = new Biquad(sr, 'hp', 3400, 0.7);
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+      const pop = Math.sin(2 * Math.PI * (150 - t * 90) * t) * envAD(t, 0.002, 0.065) * 1.45;
+      const rushEnv = Math.min(1, t / 0.05) * Math.exp(-t * 2.1);
+      const rush = (rushBP.process(w) * 1.05 + airHP.process(w) * 0.42) * rushEnv;
+      const fade = t > dur - 0.08 ? Math.max(0, (dur - t) / 0.08) : 1;
+      const s = softClip(pop + rush, 1.35) * fade;
+      outL[i] = s;
+      outR[i] = s * (0.94 + rng() * 0.12);
+    }
+    sanitizeAndNormalize([outL, outR], 0.92);
+    return buf;
+  }
+
   setVolume(v) {
     this.volume = clamp(v, 0, 1);
     if (this.master && this.ctx) {
@@ -1324,6 +1381,8 @@ export class AudioEngine {
       closeBuffers: this.shotCloseBuffers.length,
       distBuffers: this.shotDistBuffers.length,
       explosionBuffers: this.explosionBuffers.length,
+      barrelHissBuffers: this.barrelHissBuffers.length,
+      smokePopBuffers: this.smokePopBuffers.length,
       weaponPools: pools,
       activeBotShots: this.activeBotShots,
     };
@@ -2168,6 +2227,100 @@ export class AudioEngine {
       try { src.disconnect(); lp.disconnect(); panner.disconnect(); out.disconnect(); send.disconnect(); } catch { /* noop */ }
     };
     src.start(ctx.currentTime + 0.002);
+  }
+
+  playBarrelHiss(position = null, listener = null) {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.barrelHissBuffers.length) return;
+    const ctx = this.ctx;
+    let pan = 0;
+    let gain = 0.56;
+    const sp = this._spatialize(position, listener);
+    if (sp) {
+      if (sp.distance > 65) return;
+      pan = sp.pan;
+      gain = clamp(0.72 / (1 + sp.distance * 0.065), 0.05, 0.72);
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = this.barrelHissBuffers[0];
+    src.playbackRate.value = rand(0.94, 1.08);
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    const out = this._gain(gain);
+    src.connect(panner);
+    panner.connect(out);
+    out.connect(this.sfxBus);
+    src.onended = () => {
+      try { src.disconnect(); panner.disconnect(); out.disconnect(); } catch { /* noop */ }
+    };
+    src.start(ctx.currentTime + 0.002);
+  }
+
+  playSmokePop({ position = null, listener = null } = {}) {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.smokePopBuffers.length) return;
+    const ctx = this.ctx;
+    let pan = 0;
+    let gain = 0.62;
+    const sp = this._spatialize(position, listener);
+    if (sp) {
+      if (sp.distance > 70) return;
+      pan = sp.pan;
+      gain = clamp(0.78 / (1 + sp.distance * 0.055), 0.05, 0.78);
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = this.smokePopBuffers[0];
+    src.playbackRate.value = rand(0.95, 1.05);
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    const out = this._gain(gain);
+    const send = this._gain(0.22);
+    src.connect(panner);
+    panner.connect(out);
+    out.connect(this.sfxBus);
+    out.connect(send);
+    send.connect(this.reverb);
+    src.onended = () => {
+      try { src.disconnect(); panner.disconnect(); out.disconnect(); send.disconnect(); } catch { /* noop */ }
+    };
+    src.start(ctx.currentTime + 0.002);
+  }
+
+  playSpotPing() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime + 0.002;
+    this._osc('triangle', 1480, 1520, t, 0.055, 0.14, this.uiBus, 0.002);
+    this._osc('sine', 1960, 2040, t + 0.058, 0.09, 0.16, this.uiBus, 0.002);
+  }
+
+  playObjectiveTick(progress = 0.5) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const p = clamp(progress, 0, 1);
+    const freq = 520 + p * 420;
+    const t = this.ctx.currentTime + 0.002;
+    this._osc('sine', freq, freq * 1.04, t, 0.085, 0.11, this.uiBus, 0.004);
+  }
+
+  playObjectiveCapture(friendly = true) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime + 0.002;
+    if (friendly) {
+      // Heroic 3-note rising brass/synth chord
+      this._osc('triangle', 392, 392, t, 0.42, 0.16, this.uiBus, 0.012);
+      this._osc('triangle', 493.88, 493.88, t + 0.08, 0.44, 0.16, this.uiBus, 0.012);
+      this._osc('sawtooth', 587.33, 587.33, t + 0.16, 0.52, 0.09, this.uiBus, 0.016);
+      this._osc('sine', 784, 784, t + 0.16, 0.55, 0.14, this.uiBus, 0.014);
+    } else {
+      // Deep 2-tone warning horn
+      this._osc('sawtooth', 196, 185, t, 0.34, 0.14, this.uiBus, 0.015);
+      this._osc('sawtooth', 155.56, 146.83, t + 0.22, 0.42, 0.15, this.uiBus, 0.015);
+    }
+  }
+
+  playSuppressionPulse() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    if (now - this._lastSuppressTime < 0.24) return;
+    this._lastSuppressTime = now;
+    this._osc('sine', 72, 48, now + 0.002, 0.18, 0.18, this.sfxBus, 0.008);
   }
 
   /* ----------------------------- Industrial ambience ----------------------------- */

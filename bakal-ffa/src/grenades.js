@@ -27,6 +27,13 @@ export const GRENADE_MAX_DAMAGE = 115;
 export const GRENADE_GLANCING_RADIUS = 2.2;
 export const GRENADE_GLANCING_MULT = 0.15;
 
+export const SMOKE_FUSE = 1.1;
+export const SMOKE_RADIUS = 4.6;
+export const SMOKE_DURATION = 9.0;
+const SMOKE_CLOUD_MAX = 4;
+const SMOKE_PUFFS_PER_CLOUD = 14;
+const SMOKE_PUFF_CAP = SMOKE_CLOUD_MAX * SMOKE_PUFFS_PER_CLOUD;
+
 const MAX_SUBSTEP_DT = 0.008;
 const MAX_SUBSTEP_DIST = GRENADE_RADIUS * 0.45;
 const MAX_SUBSTEPS = 256;
@@ -45,6 +52,11 @@ const _qStep = new THREE.Quaternion();
 const _blastOrigin = new THREE.Vector3();
 const _samplePt = new THREE.Vector3();
 const _rayDir = new THREE.Vector3();
+const _smokeMat = new THREE.Matrix4();
+const _smokePos = new THREE.Vector3();
+const _smokeQuat = new THREE.Quaternion();
+const _smokeScale = new THREE.Vector3();
+const _zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
 const _rayOut = {
   distance: 0,
   hit: false,
@@ -59,15 +71,107 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 /**
  * Smooth quadratic blast falloff:
- * - dist <= 1.8 m: 115 max damage (inner lethal core)
- * - 1.8 m < dist < 7.2 m: 115 * (1 - (dist - 1.8) / (7.2 - 1.8))^2
- * - dist >= 7.2 m: 0
+ * - dist <= lethalRadius: maxDamage (inner lethal core)
+ * - lethalRadius < dist < radius: maxDamage * (1 - (dist - lethalRadius) / (radius - lethalRadius))^2
+ * - dist >= radius: 0
  */
-export function computeBlastFalloffDamage(dist) {
-  if (!Number.isFinite(dist) || dist >= GRENADE_BLAST_RADIUS) return 0;
-  if (dist <= GRENADE_LETHAL_RADIUS) return GRENADE_MAX_DAMAGE;
-  const u = 1 - (dist - GRENADE_LETHAL_RADIUS) / (GRENADE_BLAST_RADIUS - GRENADE_LETHAL_RADIUS);
-  return GRENADE_MAX_DAMAGE * u * u;
+export function computeBlastFalloffDamage(dist, radius = GRENADE_BLAST_RADIUS, maxDamage = GRENADE_MAX_DAMAGE, lethalRadius = GRENADE_LETHAL_RADIUS) {
+  if (!Number.isFinite(dist) || dist >= radius) return 0;
+  if (dist <= lethalRadius) return maxDamage;
+  const u = 1 - (dist - lethalRadius) / Math.max(0.01, radius - lethalRadius);
+  return maxDamage * u * u;
+}
+
+function isBlastRayClear(origin, tx, ty, tz, colliders) {
+  const dx = tx - origin.x;
+  const dy = ty - origin.y;
+  const dz = tz - origin.z;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist <= RAY_CLEARANCE + 0.03) return true;
+  _rayDir.set(dx / dist, dy / dist, dz / dist);
+  const maxDist = dist - RAY_CLEARANCE;
+  const res = raycastWorld(origin, _rayDir, colliders, maxDist, _rayOut);
+  return !res.hit;
+}
+
+function evaluateExposure(blastOrigin, c, blastDist, colliders) {
+  const torsoY = c.y + Math.max(0.55, c.eyeHeight * 0.56);
+  if (isBlastRayClear(blastOrigin, c.x, torsoY, c.z, colliders)) return 1.0;
+  if (blastDist > GRENADE_GLANCING_RADIUS) return 0;
+
+  const headY = c.y + Math.max(0.85, c.eyeHeight - 0.06);
+  if (isBlastRayClear(blastOrigin, c.x, headY, c.z, colliders)) return GRENADE_GLANCING_MULT;
+
+  const hdx = c.x - blastOrigin.x;
+  const hdz = c.z - blastOrigin.z;
+  const hLen = Math.hypot(hdx, hdz);
+  if (hLen > 1e-4) {
+    const perpX = (-hdz / hLen) * SHOULDER_OFFSET;
+    const perpZ = (hdx / hLen) * SHOULDER_OFFSET;
+    const shoulderY = c.y + Math.max(0.7, c.eyeHeight * 0.68);
+    if (
+      isBlastRayClear(blastOrigin, c.x + perpX, shoulderY, c.z + perpZ, colliders) ||
+      isBlastRayClear(blastOrigin, c.x - perpX, shoulderY, c.z - perpZ, colliders)
+    ) {
+      return GRENADE_GLANCING_MULT;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Shared cover-occluded explosion hit evaluator used by frag grenades and
+ * explosive red hazard fuel barrels.
+ */
+export function evaluateBlastHits(blastPos, radius, maxDamage, lethalRadius, combatants, colliders) {
+  const hits = [];
+  if (!blastPos || !combatants || !combatants.length) return hits;
+
+  let liftY = blastPos.y + 0.14;
+  for (let i = 0; i < colliders.length; i++) {
+    const col = colliders[i];
+    if (col.disabled || col.bulletIgnore) continue;
+    if (
+      blastPos.x >= col.minX && blastPos.x <= col.maxX &&
+      blastPos.z >= col.minZ && blastPos.z <= col.maxZ &&
+      liftY >= col.minY && liftY <= col.maxY
+    ) {
+      liftY = blastPos.y + 0.02;
+      break;
+    }
+  }
+  _blastOrigin.set(blastPos.x, liftY, blastPos.z);
+
+  for (let i = 0; i < combatants.length; i++) {
+    const c = parseCombatant(combatants[i]);
+    if (!c) continue;
+
+    const closestY = clamp(blastPos.y, c.y, c.y + c.eyeHeight);
+    const dx = c.x - blastPos.x;
+    const dy = closestY - blastPos.y;
+    const dz = c.z - blastPos.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist >= radius) continue;
+
+    const baseDmg = computeBlastFalloffDamage(dist, radius, maxDamage, lethalRadius);
+    if (baseDmg <= 0) continue;
+
+    const exposure = evaluateExposure(_blastOrigin, c, dist, colliders);
+    if (exposure <= 0) continue;
+
+    const dmg = Math.round(baseDmg * exposure * 100) / 100;
+    if (dmg <= 0) continue;
+
+    _samplePt.set(c.x, c.y + Math.max(0.55, c.eyeHeight * 0.56), c.z);
+    const hitDir = _samplePt.clone().sub(blastPos);
+    if (hitDir.lengthSq() > 1e-8) hitDir.normalize();
+    else hitDir.set(0, 1, 0);
+
+    hits.push({ combatant: c.combatant, dmg, dist, dir: hitDir });
+  }
+
+  hits.sort((a, b) => a.dist - b.dist);
+  return hits;
 }
 
 /**
@@ -209,6 +313,124 @@ function parseCombatant(entry) {
   return { x: px, y: py, z: pz, eyeHeight, combatant };
 }
 
+/**
+ * Build a single baked static M18 cylindrical smoke canister geometry.
+ */
+function buildSmokeCanisterPrototype(textures) {
+  const proto = new THREE.Group();
+  const M = {
+    body: new THREE.MeshStandardMaterial({ color: 0x5c685e }),
+    band: new THREE.MeshStandardMaterial({ color: 0x4ca66a }),
+    cap: new THREE.MeshStandardMaterial({ color: 0x252b30 }),
+    ring: new THREE.MeshStandardMaterial({ color: 0xc2c9d0 }),
+  };
+  const addPart = (geo, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    m.rotation.set(rx, ry, rz);
+    m.castShadow = false;
+    m.receiveShadow = true;
+    proto.add(m);
+  };
+  addPart(new THREE.CylinderGeometry(0.044, 0.044, 0.145, 14), M.body, 0, 0, 0);
+  addPart(new THREE.CylinderGeometry(0.045, 0.045, 0.028, 14), M.band, 0, 0.024, 0);
+  addPart(new THREE.CylinderGeometry(0.045, 0.045, 0.014, 14), M.cap, 0, 0.072, 0);
+  addPart(new THREE.CylinderGeometry(0.045, 0.045, 0.012, 14), M.cap, 0, -0.072, 0);
+  addPart(new THREE.CylinderGeometry(0.018, 0.022, 0.022, 10), M.cap, 0, 0.088, 0);
+  addPart(new THREE.BoxGeometry(0.008, 0.09, 0.016), M.cap, 0.046, 0.036, 0, 0, 0, 0.08);
+  addPart(new THREE.TorusGeometry(0.016, 0.003, 6, 12), M.ring, -0.032, 0.09, 0, 0.35, 0.25, 0);
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.56,
+    metalness: 0.38,
+    bumpMap: textures && textures.steel ? textures.steel : null,
+    bumpScale: 0.008,
+    name: 'grenade-m18-body',
+  });
+  mergeRigidMeshes(proto);
+  mergeTintedMeshes(proto, Object.values(M), bodyMat);
+  const baked = proto.children.find((c) => c.isMesh);
+  const geo = baked ? baked.geometry : new THREE.CylinderGeometry(0.044, 0.044, 0.145, 12);
+  for (const m of Object.values(M)) m.dispose();
+  return { geometry: geo, material: bodyMat };
+}
+
+/**
+ * Single pooled InstancedMesh (56 puffs = 4 clouds x 14 puffs) using a soft-edge
+ * Fresnel volumetric ShaderMaterial. Hidden when no smoke cloud is active (+0 idle calls).
+ */
+function buildSmokeCloudMesh() {
+  const geo = new THREE.IcosahedronGeometry(1, 2);
+  const alphas = new Float32Array(SMOKE_PUFF_CAP);
+  geo.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(alphas, 1));
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    fog: true,
+    uniforms: {
+      fogColor: { value: new THREE.Color(0x171d2b) },
+      fogDensity: { value: 0.0115 },
+    },
+    vertexShader: /* glsl */ `
+      attribute float aAlpha;
+      varying float vAlpha;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying float vFogDepth;
+      varying float vHeight;
+      void main() {
+        vAlpha = aAlpha;
+        vec4 localPos = instanceMatrix * vec4(position, 1.0);
+        vec4 mvPos = modelViewMatrix * localPos;
+        vec3 worldN = mat3(instanceMatrix) * normal;
+        vNormalView = normalize(mat3(modelViewMatrix) * worldN);
+        vViewDir = normalize(-mvPos.xyz);
+        vFogDepth = -mvPos.z;
+        vHeight = clamp(position.y * 0.5 + 0.5, 0.0, 1.0);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 fogColor;
+      uniform float fogDensity;
+      varying float vAlpha;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying float vFogDepth;
+      varying float vHeight;
+      void main() {
+        float ndv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+        float soft = pow(ndv, 1.45);
+        float alpha = soft * vAlpha * 0.88;
+        if (alpha < 0.01) discard;
+        vec3 lowCol = vec3(0.42, 0.47, 0.53);
+        vec3 highCol = vec3(0.76, 0.81, 0.86);
+        vec3 col = mix(lowCol, highCol, vHeight * 0.72 + ndv * 0.28);
+        float fogFactor = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
+        col = mix(col, fogColor, clamp(fogFactor * 0.55, 0.0, 0.6));
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+
+  const mesh = new THREE.InstancedMesh(geo, mat, SMOKE_PUFF_CAP);
+  mesh.frustumCulled = false;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.renderOrder = 5;
+  mesh.visible = false;
+  mesh.name = 'smoke-cloud-mesh';
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  for (let i = 0; i < SMOKE_PUFF_CAP; i++) {
+    mesh.setMatrixAt(i, _zeroMat);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  return mesh;
+}
+
 export class GrenadeManager {
   constructor(scene, world, textures, effects, audio) {
     this.scene = scene;
@@ -222,19 +444,36 @@ export class GrenadeManager {
     this.bodyMaterial = bodyMaterial;
     this.ledGeometry = ledGeometry;
 
+    const smokeProto = buildSmokeCanisterPrototype(this.textures);
+    this.smokeBodyGeometry = smokeProto.geometry;
+    this.smokeBodyMaterial = smokeProto.material;
+
+    this.smokeCloudMesh = buildSmokeCloudMesh();
+    this.smokeClouds = [];
+    this.smokeTime = 0;
+    if (scene && typeof scene.add === 'function') {
+      scene.add(this.smokeCloudMesh);
+    }
+
     this.pool = [];
     for (let i = 0; i < GRENADE_POOL_SIZE; i++) {
       const group = new THREE.Group();
       group.name = `grenade-${i}`;
       group.visible = false;
 
-      // Draw call 1: merged static M67 body
+      // Draw call 1: merged static M67 frag body OR M18 smoke canister
       const bodyMesh = new THREE.Mesh(bodyGeometry, bodyMaterial);
       bodyMesh.castShadow = false;
       bodyMesh.receiveShadow = true;
       group.add(bodyMesh);
 
-      // Draw call 2: HDR blinking red fuse LED (toneMapped: false for bloom pop)
+      const smokeCanisterMesh = new THREE.Mesh(this.smokeBodyGeometry, this.smokeBodyMaterial);
+      smokeCanisterMesh.castShadow = false;
+      smokeCanisterMesh.receiveShadow = true;
+      smokeCanisterMesh.visible = false;
+      group.add(smokeCanisterMesh);
+
+      // Draw call 2: HDR blinking fuse LED (red for frag, sage-green for smoke)
       const ledMat = new THREE.MeshBasicMaterial({
         color: new THREE.Color(3.6, 0.24, 0.12),
         toneMapped: false,
@@ -253,10 +492,12 @@ export class GrenadeManager {
 
       this.pool.push({
         id: i,
+        kind: 'frag',
         active: false,
         resting: false,
         mesh: group,
         bodyMesh,
+        smokeCanisterMesh,
         ledMesh,
         ledMat,
         pos: new THREE.Vector3(),
@@ -278,10 +519,11 @@ export class GrenadeManager {
     return Array.isArray(this.world.colliders) ? this.world.colliders : [];
   }
 
-  /** Deactivate and hide all pooled grenades. */
+  /** Deactivate and hide all pooled grenades and smoke clouds. */
   resetMatch() {
     for (let i = 0; i < this.pool.length; i++) {
       const g = this.pool[i];
+      g.kind = 'frag';
       g.active = false;
       g.resting = false;
       g.fuse = 0;
@@ -294,18 +536,24 @@ export class GrenadeManager {
       g.vel.set(0, 0, 0);
       g.angVel.set(0, 0, 0);
       g.mesh.visible = false;
+      g.bodyMesh.visible = true;
+      g.smokeCanisterMesh.visible = false;
       g.mesh.position.set(0, 0, 0);
       g.mesh.quaternion.identity();
+      g.ledMesh.position.set(0, 0.118, 0);
       g.ledMesh.scale.setScalar(1);
     }
+    this.smokeClouds.length = 0;
+    this.smokeTime = 0;
+    const alphaAttr = this.smokeCloudMesh.geometry.attributes.aAlpha;
+    alphaAttr.array.fill(0);
+    alphaAttr.needsUpdate = true;
+    for (let i = 0; i < SMOKE_PUFF_CAP; i++) this.smokeCloudMesh.setMatrixAt(i, _zeroMat);
+    this.smokeCloudMesh.instanceMatrix.needsUpdate = true;
+    this.smokeCloudMesh.visible = false;
   }
 
-  /**
-   * Launch a pooled frag grenade from `origin` along `dir`.
-   * Initial velocity = dir * speed + (0, 3.6, 0) + (velocity ? velocity * 0.35 : 0).
-   * Returns true if spawned, false if all 6 pooled slots are active.
-   */
-  throwGrenade(origin, dir, thrower, { velocity = null, fuse = GRENADE_DEFAULT_FUSE, speed = GRENADE_DEFAULT_SPEED } = {}) {
+  _spawnOrdnance(kind, origin, dir, thrower, { velocity = null, fuse = GRENADE_DEFAULT_FUSE, speed = GRENADE_DEFAULT_SPEED } = {}) {
     let slot = null;
     for (let i = 0; i < this.pool.length; i++) {
       if (!this.pool[i].active) {
@@ -315,16 +563,12 @@ export class GrenadeManager {
     }
     if (!slot) return false;
 
-    // Normalize throw direction safely
     const dx = dir && Number.isFinite(dir.x) ? dir.x : 0;
     const dy = dir && Number.isFinite(dir.y) ? dir.y : 0;
     const dz = dir && Number.isFinite(dir.z) ? dir.z : -1;
     const dLen = Math.hypot(dx, dy, dz);
-    if (dLen > 1e-6) {
-      _dir.set(dx / dLen, dy / dLen, dz / dLen);
-    } else {
-      _dir.set(0, 0, -1);
-    }
+    if (dLen > 1e-6) _dir.set(dx / dLen, dy / dLen, dz / dLen);
+    else _dir.set(0, 0, -1);
 
     const ox = origin && Number.isFinite(origin.x) ? origin.x : 0;
     const oy = origin && Number.isFinite(origin.y) ? origin.y : 1.5;
@@ -347,14 +591,15 @@ export class GrenadeManager {
       _dir.z * throwSpeed + ivz
     );
 
-    // End-over-end pitch tumble perpendicular to throw horizontal axis + subtle yaw/roll
     const hLen = Math.hypot(_dir.x, _dir.z);
     const rx = hLen > 1e-4 ? -_dir.z / hLen : 1;
     const rz = hLen > 1e-4 ? _dir.x / hLen : 0;
     const spinRate = 9.5 + (slot.id % 3) * 1.4;
     slot.angVel.set(rx * spinRate, 2.8 * (slot.id % 2 === 0 ? 1 : -1), rz * spinRate);
 
-    const fuseSec = Math.max(0, Number.isFinite(fuse) ? fuse : GRENADE_DEFAULT_FUSE);
+    const isSmoke = kind === 'smoke';
+    const fuseSec = Math.max(0, Number.isFinite(fuse) ? fuse : (isSmoke ? SMOKE_FUSE : GRENADE_DEFAULT_FUSE));
+    slot.kind = isSmoke ? 'smoke' : 'frag';
     slot.fuse = fuseSec;
     slot.maxFuse = Math.max(0.001, fuseSec);
     slot.blinkPhase = 0;
@@ -364,6 +609,9 @@ export class GrenadeManager {
     slot.thrower = thrower || null;
     slot.active = true;
 
+    slot.bodyMesh.visible = !isSmoke;
+    slot.smokeCanisterMesh.visible = isSmoke;
+    slot.ledMesh.position.set(0, isSmoke ? 0.102 : 0.118, 0);
     slot.mesh.position.copy(slot.pos);
     slot.mesh.quaternion.identity();
     slot.mesh.visible = true;
@@ -371,6 +619,24 @@ export class GrenadeManager {
 
     this.audio?.playGrenadeThrow?.();
     return true;
+  }
+
+  /**
+   * Launch a pooled frag grenade from `origin` along `dir`.
+   */
+  throwGrenade(origin, dir, thrower, opts = {}) {
+    return this._spawnOrdnance('frag', origin, dir, thrower, opts);
+  }
+
+  /**
+   * Launch a pooled M18 tactical smoke canister from `origin` along `dir`.
+   */
+  throwSmoke(origin, dir, thrower, opts = {}) {
+    return this._spawnOrdnance('smoke', origin, dir, thrower, {
+      velocity: opts.velocity || null,
+      fuse: opts.fuse !== undefined ? opts.fuse : SMOKE_FUSE,
+      speed: opts.speed !== undefined ? opts.speed : 15.8,
+    });
   }
 
   /**
@@ -394,11 +660,16 @@ export class GrenadeManager {
       g.fuse -= dt;
 
       if (g.fuse <= 1e-6) {
-        this._detonate(g, combatants, listener, onBlastDamage);
+        if (g.kind === 'smoke') this._detonateSmoke(g, listener);
+        else this._detonate(g, combatants, listener, onBlastDamage);
       } else {
         g.mesh.position.copy(g.pos);
         this._updateLed(g, dt);
       }
+    }
+
+    if (this.smokeClouds.length > 0) {
+      this._updateSmokeClouds(dt);
     }
   }
 
@@ -653,85 +924,176 @@ export class GrenadeManager {
   _updateLed(g, dt) {
     const fuseRatio = clamp(g.fuse / g.maxFuse, 0, 1);
     const urgency = 1 - fuseRatio;
-    // Accelerating tactical pulse: 3 Hz at throw -> 15 Hz just before detonation
-    const blinkHz = 3.0 + 12.0 * urgency * urgency;
+    const blinkHz = g.kind === 'smoke' ? 2.5 + 8.0 * urgency : 3.0 + 12.0 * urgency * urgency;
     g.blinkPhase += dt * blinkHz * Math.PI * 2;
 
     const wave = 0.5 + 0.5 * Math.sin(g.blinkPhase);
-    const pulse = wave * Math.sqrt(wave); // snappy bright peak, crisp off valley
+    const pulse = wave * Math.sqrt(wave);
 
-    const peakR = 3.6 + 2.0 * urgency;
-    const peakG = 0.22 + 0.24 * urgency;
-    const peakB = 0.1 + 0.08 * urgency;
-    g.ledMat.color.setRGB(
-      0.45 + (peakR - 0.45) * pulse,
-      0.04 + (peakG - 0.04) * pulse,
-      0.02 + (peakB - 0.02) * pulse
-    );
+    if (g.kind === 'smoke') {
+      g.ledMat.color.setRGB(
+        0.14 + (0.65 - 0.14) * pulse,
+        0.38 + (2.4 - 0.38) * pulse,
+        0.22 + (1.15 - 0.22) * pulse
+      );
+    } else {
+      const peakR = 3.6 + 2.0 * urgency;
+      const peakG = 0.22 + 0.24 * urgency;
+      const peakB = 0.1 + 0.08 * urgency;
+      g.ledMat.color.setRGB(
+        0.45 + (peakR - 0.45) * pulse,
+        0.04 + (peakG - 0.04) * pulse,
+        0.02 + (peakB - 0.02) * pulse
+      );
+    }
     g.ledMesh.scale.setScalar(0.82 + 0.68 * pulse);
   }
 
-  /**
-   * Check whether a ray from `origin` to `target` is clear of world colliders.
-   * Uses `raycastWorld(origin, toTargetDir, colliders, dist - 0.25)`.
-   */
-  _isBlastRayClear(origin, tx, ty, tz, colliders) {
-    const dx = tx - origin.x;
-    const dy = ty - origin.y;
-    const dz = tz - origin.z;
-    const dist = Math.hypot(dx, dy, dz);
-    if (dist <= RAY_CLEARANCE + 0.03) return true;
-    _rayDir.set(dx / dist, dy / dist, dz / dist);
-    const maxDist = dist - RAY_CLEARANCE;
-    const res = raycastWorld(origin, _rayDir, colliders, maxDist, _rayOut);
-    return !res.hit;
+  _detonateSmoke(g, listener) {
+    const pos = g.pos.clone();
+    g.active = false;
+    g.resting = false;
+    g.fuse = 0;
+    g.thrower = null;
+    g.vel.set(0, 0, 0);
+    g.angVel.set(0, 0, 0);
+    g.mesh.visible = false;
+
+    this.audio?.playSmokePop?.({ position: pos, listener });
+
+    // Build 14 varied volumetric puffs anchored near ground
+    const puffs = [];
+    for (let i = 0; i < SMOKE_PUFFS_PER_CLOUD; i++) {
+      const ring = i < 8 ? 0 : i < 12 ? 1 : 2;
+      const ang = (i * 2.39996) + (Math.random() - 0.5) * 0.45;
+      const horiz = ring === 0 ? (0.4 + Math.random() * 2.35) : ring === 1 ? (0.6 + Math.random() * 1.5) : (Math.random() * 0.7);
+      const oy = ring === 0 ? (0.65 + Math.random() * 0.85) : ring === 1 ? (1.55 + Math.random() * 0.95) : (2.25 + Math.random() * 0.75);
+      const baseR = ring === 0 ? (1.65 + Math.random() * 0.65) : ring === 1 ? (1.55 + Math.random() * 0.55) : (1.35 + Math.random() * 0.45);
+      puffs.push({
+        ox: Math.cos(ang) * horiz,
+        oy,
+        oz: Math.sin(ang) * horiz,
+        r: baseR,
+        phase: Math.random() * Math.PI * 2,
+        drift: 0.14 + Math.random() * 0.16,
+      });
+    }
+
+    if (this.smokeClouds.length >= SMOKE_CLOUD_MAX) {
+      this.smokeClouds.shift();
+    }
+    this.smokeClouds.push({
+      x: pos.x,
+      y: Math.max(0, pos.y),
+      z: pos.z,
+      radius: SMOKE_RADIUS,
+      age: 0,
+      duration: SMOKE_DURATION,
+      density: 0.15,
+      densityScale: 0.25,
+      puffs,
+    });
+    this._syncSmokeMesh();
+  }
+
+  _updateSmokeClouds(dt) {
+    this.smokeTime += dt;
+    for (let i = this.smokeClouds.length - 1; i >= 0; i--) {
+      const c = this.smokeClouds[i];
+      c.age += dt;
+      if (c.age >= c.duration) {
+        this.smokeClouds.splice(i, 1);
+        continue;
+      }
+      // 0.85s bloom -> 6.65s full -> 1.5s fade
+      if (c.age < 0.85) {
+        const u = c.age / 0.85;
+        const ease = 1 - Math.pow(1 - u, 2.2);
+        c.density = ease;
+        c.densityScale = 0.22 + 0.78 * ease;
+      } else if (c.age > c.duration - 1.5) {
+        const u = Math.max(0, (c.duration - c.age) / 1.5);
+        c.density = u;
+        c.densityScale = 0.78 + 0.22 * u;
+      } else {
+        c.density = 1.0;
+        c.densityScale = 1.0;
+      }
+    }
+    this._syncSmokeMesh();
+  }
+
+  _syncSmokeMesh() {
+    if (this.smokeClouds.length === 0) {
+      this.smokeCloudMesh.visible = false;
+      return;
+    }
+    this.smokeCloudMesh.visible = true;
+    const alphaAttr = this.smokeCloudMesh.geometry.attributes.aAlpha;
+    const alphas = alphaAttr.array;
+    let idx = 0;
+    const t = this.smokeTime;
+
+    for (let ci = 0; ci < this.smokeClouds.length; ci++) {
+      const c = this.smokeClouds[ci];
+      const ds = c.densityScale;
+      for (let pi = 0; pi < c.puffs.length && idx < SMOKE_PUFF_CAP; pi++, idx++) {
+        const p = c.puffs[pi];
+        const wobX = Math.sin(t * 0.55 + p.phase) * p.drift;
+        const wobY = Math.cos(t * 0.42 + p.phase * 1.3) * 0.14;
+        const wobZ = Math.sin(t * 0.48 + p.phase * 0.7) * p.drift;
+        _smokePos.set(c.x + p.ox * ds + wobX, c.y + p.oy * (0.45 + 0.55 * ds) + wobY, c.z + p.oz * ds + wobZ);
+        _smokeQuat.identity();
+        const r = p.r * ds * (0.96 + 0.06 * Math.sin(t * 0.9 + p.phase));
+        _smokeScale.set(r * 1.08, r * 0.88, r * 1.08);
+        _smokeMat.compose(_smokePos, _smokeQuat, _smokeScale);
+        this.smokeCloudMesh.setMatrixAt(idx, _smokeMat);
+        alphas[idx] = c.density;
+      }
+    }
+    for (; idx < SMOKE_PUFF_CAP; idx++) {
+      this.smokeCloudMesh.setMatrixAt(idx, _zeroMat);
+      alphas[idx] = 0;
+    }
+    this.smokeCloudMesh.instanceMatrix.needsUpdate = true;
+    alphaAttr.needsUpdate = true;
   }
 
   /**
-   * Evaluate cover occlusion for a target:
-   * - Unobstructed primary torso ray -> 1.0 (full blast)
-   * - Blocked torso ray -> check head and lateral shoulders:
-   *     - All blocked -> 0 (full solid cover blocks blast completely)
-   *     - Partially exposed AND within 2.2 m -> 0.15 (15% glancing concussion)
-   *     - Otherwise -> 0
+   * 3D segment-to-sphere intersection test against active smoke clouds.
+   * Zero allocations; returns true when line of sight crosses dense smoke.
    */
-  _evaluateBlastExposure(blastOrigin, c, blastDist, colliders) {
-    const torsoY = c.y + Math.max(0.55, c.eyeHeight * 0.56);
+  isSegmentBlockedBySmoke(a, b) {
+    if (!this.smokeClouds.length || !a || !b) return false;
+    const ax = a.x;
+    const ay = a.y;
+    const az = a.z;
+    const abx = b.x - ax;
+    const aby = b.y - ay;
+    const abz = b.z - az;
+    const abLenSq = abx * abx + aby * aby + abz * abz;
 
-    // Primary LOS ray to combatant torso
-    if (this._isBlastRayClear(blastOrigin, c.x, torsoY, c.z, colliders)) {
-      return 1.0;
-    }
+    for (let i = 0; i < this.smokeClouds.length; i++) {
+      const c = this.smokeClouds[i];
+      if (c.density <= 0.35) continue;
+      const cx = c.x;
+      const cy = c.y + c.radius * 0.42;
+      const cz = c.z;
+      const r = c.radius * 0.92 * c.densityScale;
+      const rSq = r * r;
 
-    // Torso is occluded by solid cover; only check partial-exposure glancing concussion within 2.2 m
-    if (blastDist > GRENADE_GLANCING_RADIUS) {
-      return 0;
-    }
-
-    // Check head exposure (e.g. standing behind a low concrete barrier)
-    const headY = c.y + Math.max(0.85, c.eyeHeight - 0.06);
-    if (this._isBlastRayClear(blastOrigin, c.x, headY, c.z, colliders)) {
-      return GRENADE_GLANCING_MULT;
-    }
-
-    // Check left/right shoulder exposure (e.g. peeking around a crate or container edge)
-    const hdx = c.x - blastOrigin.x;
-    const hdz = c.z - blastOrigin.z;
-    const hLen = Math.hypot(hdx, hdz);
-    if (hLen > 1e-4) {
-      const perpX = (-hdz / hLen) * SHOULDER_OFFSET;
-      const perpZ = (hdx / hLen) * SHOULDER_OFFSET;
-      const shoulderY = c.y + Math.max(0.7, c.eyeHeight * 0.68);
-      if (
-        this._isBlastRayClear(blastOrigin, c.x + perpX, shoulderY, c.z + perpZ, colliders) ||
-        this._isBlastRayClear(blastOrigin, c.x - perpX, shoulderY, c.z - perpZ, colliders)
-      ) {
-        return GRENADE_GLANCING_MULT;
+      let t = 0;
+      if (abLenSq > 1e-6) {
+        t = ((cx - ax) * abx + (cy - ay) * aby + (cz - az) * abz) / abLenSq;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
       }
+      const dx = ax + abx * t - cx;
+      const dy = ay + aby * t - cy;
+      const dz = az + abz * t - cz;
+      if (dx * dx + dy * dy + dz * dz <= rSq) return true;
     }
-
-    // Full cover blocks the blast completely
-    return 0;
+    return false;
   }
 
   _detonate(g, combatants, listener, onBlastDamage) {
@@ -750,66 +1112,14 @@ export class GrenadeManager {
     this.audio?.playExplosion?.({ position: blastPos, listener });
 
     const colliders = this._getColliders();
-
-    // Lift blast raycast origin slightly off the floor/crate surface so ground grazing doesn't self-occlude.
-    // If an overhead collider occupies pos.y + 0.14, stay safely at pos.y + 0.02.
-    let liftY = blastPos.y + 0.14;
-    for (let i = 0; i < colliders.length; i++) {
-      const col = colliders[i];
-      if (col.bulletIgnore) continue;
-      if (
-        blastPos.x >= col.minX && blastPos.x <= col.maxX &&
-        blastPos.z >= col.minZ && blastPos.z <= col.maxZ &&
-        liftY >= col.minY && liftY <= col.maxY
-      ) {
-        liftY = blastPos.y + 0.02;
-        break;
-      }
-    }
-    _blastOrigin.set(blastPos.x, liftY, blastPos.z);
-
-    const hits = [];
-    if (combatants && combatants.length) {
-      for (let i = 0; i < combatants.length; i++) {
-        const c = parseCombatant(combatants[i]);
-        if (!c) continue;
-
-        // Shortest 3D distance from blast to combatant's vertical body segment [feet, head]
-        const closestY = clamp(blastPos.y, c.y, c.y + c.eyeHeight);
-        const dx = c.x - blastPos.x;
-        const dy = closestY - blastPos.y;
-        const dz = c.z - blastPos.z;
-        const dist = Math.hypot(dx, dy, dz);
-        if (dist >= GRENADE_BLAST_RADIUS) continue;
-
-        const baseDmg = computeBlastFalloffDamage(dist);
-        if (baseDmg <= 0) continue;
-
-        const exposure = this._evaluateBlastExposure(_blastOrigin, c, dist, colliders);
-        if (exposure <= 0) continue;
-
-        const dmg = Math.round(baseDmg * exposure * 100) / 100;
-        if (dmg <= 0) continue;
-
-        // Outward normalized knock/hit direction from blast to combatant torso
-        _samplePt.set(c.x, c.y + Math.max(0.55, c.eyeHeight * 0.56), c.z);
-        const hitDir = _samplePt.clone().sub(blastPos);
-        if (hitDir.lengthSq() > 1e-8) {
-          hitDir.normalize();
-        } else {
-          hitDir.set(0, 1, 0);
-        }
-
-        hits.push({
-          combatant: c.combatant,
-          dmg,
-          dist,
-          dir: hitDir,
-        });
-      }
-    }
-
-    hits.sort((a, b) => a.dist - b.dist);
+    const hits = evaluateBlastHits(
+      blastPos,
+      GRENADE_BLAST_RADIUS,
+      GRENADE_MAX_DAMAGE,
+      GRENADE_LETHAL_RADIUS,
+      combatants,
+      colliders
+    );
 
     onBlastDamage?.({
       pos: blastPos.clone(),
@@ -819,12 +1129,12 @@ export class GrenadeManager {
     });
   }
 
-  /** Active grenades for tactical radar display. */
+  /** Active frag/smoke canisters for tactical radar display. */
   getRadarItems() {
     const items = [];
     for (let i = 0; i < this.pool.length; i++) {
       const g = this.pool[i];
-      if (!g.active) continue;
+      if (!g.active || g.kind === 'smoke') continue;
       items.push({
         x: g.pos.x,
         z: g.pos.z,
@@ -834,7 +1144,22 @@ export class GrenadeManager {
     return items;
   }
 
-  /** Serializable snapshot of active grenade state for HUD/debugging/tests. */
+  /** Active smoke screens for tactical radar display. */
+  getRadarSmokes() {
+    const items = [];
+    for (let i = 0; i < this.smokeClouds.length; i++) {
+      const c = this.smokeClouds[i];
+      items.push({
+        x: c.x,
+        z: c.z,
+        radius: c.radius * c.densityScale,
+        alpha: c.density,
+      });
+    }
+    return items;
+  }
+
+  /** Serializable snapshot of active grenade & smoke state for HUD/debugging/tests. */
   getState() {
     const grenades = [];
     for (let i = 0; i < this.pool.length; i++) {
@@ -842,6 +1167,7 @@ export class GrenadeManager {
       if (!g.active) continue;
       grenades.push({
         id: g.id,
+        kind: g.kind,
         x: +g.pos.x.toFixed(3),
         y: +g.pos.y.toFixed(3),
         z: +g.pos.z.toFixed(3),
@@ -854,9 +1180,19 @@ export class GrenadeManager {
         resting: g.resting,
       });
     }
+    const smokeClouds = this.smokeClouds.map((c) => ({
+      x: +c.x.toFixed(2),
+      y: +c.y.toFixed(2),
+      z: +c.z.toFixed(2),
+      radius: +c.radius.toFixed(2),
+      age: +c.age.toFixed(2),
+      duration: c.duration,
+      density: +c.density.toFixed(3),
+    }));
     return {
       active: grenades.length,
       grenades,
+      smokeClouds,
     };
   }
 }

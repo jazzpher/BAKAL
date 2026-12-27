@@ -23,6 +23,7 @@
         <div class="hud-vignette"></div>
         <div id="damage-flash" class="damage-flash"></div>
         <div id="low-health" class="low-health"></div>
+        <div id="suppression-fx" class="suppression-fx" aria-hidden="true"></div>
 
         <section class="hud-topleft">
           <div class="radar-shell">
@@ -44,17 +45,32 @@
         </section>
 
         <section class="hud-topcenter">
-          <div class="match-chip"><span class="chip-dot"></span> FREE-FOR-ALL <i>//</i> SOLO DEATHMATCH</div>
+          <div class="match-chip" id="match-chip"><span class="chip-dot"></span> FREE-FOR-ALL <i>//</i> SOLO DEATHMATCH</div>
           <div class="timer-wrap">
-            <div class="timer-side"><span>FIRST TO</span><b>20</b></div>
+            <div class="timer-side"><span id="timer-left-label">FIRST TO</span><b id="timer-left-value">20</b></div>
             <div id="timer" class="timer">05:00</div>
-            <div class="timer-side right"><span>LEADER</span><b id="leader-name">YOU</b></div>
+            <div class="timer-side right"><span id="timer-right-label">LEADER</span><b id="leader-name">YOU</b></div>
+          </div>
+          <div id="conquest-bar" class="conquest-bar is-hidden" aria-label="Conquest tickets and objectives">
+            <div class="cq-team is-blue">
+              <b id="cq-blue-tickets">150</b>
+              <div class="cq-track"><div id="cq-blue-fill" class="cq-fill" style="width:100%"></div></div>
+            </div>
+            <div class="cq-flags">
+              <div id="cq-flag-A" class="cq-flag" data-flag="A"><span>A</span><i></i></div>
+              <div id="cq-flag-B" class="cq-flag" data-flag="B"><span>B</span><i></i></div>
+              <div id="cq-flag-C" class="cq-flag" data-flag="C"><span>C</span><i></i></div>
+            </div>
+            <div class="cq-team is-red">
+              <div class="cq-track"><div id="cq-red-fill" class="cq-fill" style="width:100%"></div></div>
+              <b id="cq-red-tickets">150</b>
+            </div>
           </div>
         </section>
 
         <section class="hud-topright">
           <div class="leaderboard">
-            <div class="panel-heading"><span>STANDINGS</span><span class="panel-tag">FFA // 07</span></div>
+            <div class="panel-heading"><span>STANDINGS</span><span class="panel-tag" id="lb-panel-tag">FFA // 07</span></div>
             <div id="leaderboard-rows" class="leaderboard-rows"></div>
           </div>
           <div id="killfeed" class="killfeed" aria-live="polite"></div>
@@ -70,6 +86,12 @@
           <i class="ch-dot"></i>
           <div id="hitmarker" class="hitmarker"><i></i><i></i><i></i><i></i></div>
         </div>
+
+        <div id="capture-bar" class="capture-bar is-hidden" aria-live="polite">
+          <div class="cap-label"><b id="cap-sector">A</b><span id="cap-status">CAPTURING NORTH FOUNDRY</span></div>
+          <div class="cap-track"><div id="cap-fill" class="cap-fill"></div></div>
+        </div>
+        <div id="score-feed" class="score-feed" aria-hidden="true"></div>
 
         <div id="scope-overlay" class="scope-overlay" aria-hidden="true">
           <div class="scope-mask"></div>
@@ -118,6 +140,8 @@
             <span><kbd>B</kbd> MODE</span>
             <span><kbd>1-5</kbd> GUNS</span>
             <span><kbd>G</kbd> FRAG</span>
+            <span><kbd>X</kbd> SMOKE</span>
+            <span><kbd>E</kbd> SPOT</span>
             <span><kbd>SHIFT</kbd> SPRINT</span>
             <span><kbd>C</kbd> CROUCH</span>
             <span><kbd>SPACE</kbd> JUMP</span>
@@ -131,6 +155,11 @@
               <span class="grenade-key">G</span>
               <span class="grenade-label">FRAG</span>
               <b id="grenade-count">2</b>
+            </div>
+            <div id="smoke-chip" class="grenade-chip smoke-chip" aria-label="Smoke grenades">
+              <span class="grenade-key">X</span>
+              <span class="grenade-label">SMOKE</span>
+              <b id="smoke-count">1</b>
             </div>
             <div id="weapon-slots" class="weapon-slots" aria-label="Weapon slots">
               <span class="slot-chip is-active" data-slot="akm"><b>1</b>AKM</span>
@@ -181,9 +210,9 @@
         </div>
 
         <div id="match-start" class="match-start is-hidden">
-          <div class="match-start-kicker">BAKAL WORKS // FOUNDRY YARD</div>
-          <div class="match-start-title">NO ALLIES. NO MERCY.</div>
-          <div class="match-start-sub">FIRST TO 20 ELIMINATIONS WINS</div>
+          <div class="match-start-kicker" id="match-start-kicker">BAKAL WORKS // FOUNDRY YARD</div>
+          <div class="match-start-title" id="match-start-title">NO ALLIES. NO MERCY.</div>
+          <div class="match-start-sub" id="match-start-sub">FIRST TO 20 ELIMINATIONS WINS</div>
         </div>
       </div>
 
@@ -229,6 +258,13 @@
             </div>
 
             <div class="settings-panel" aria-label="Match settings">
+              <div class="setting-row mode-row">
+                <div class="setting-label"><span>GAME MODE</span></div>
+                <div class="segmented segmented-2" id="mode-group" role="group" aria-label="Game mode">
+                  <button type="button" data-mode="ffa" class="is-active">FFA // SOLO</button>
+                  <button type="button" data-mode="conquest">CONQUEST // 3-FLAG</button>
+                </div>
+              </div>
               <div class="setting-row toggles-row">
                 <div class="setting-cell">
                   <div class="setting-label"><span>BOT SKILL</span></div>

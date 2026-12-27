@@ -23,7 +23,9 @@ import { WEAPONS, WEAPON_BY_ID, DEFAULT_WEAPON_ID } from './weapons-data.js';
 import { BotManager, DIFFICULTY } from './bots.js';
 import { HUD } from './hud.js';
 import { PickupManager } from './pickups.js';
-import { GrenadeManager } from './grenades.js';
+import { GrenadeManager, evaluateBlastHits } from './grenades.js';
+import { ObjectiveManager } from './objectives.js';
+import { BARREL_BLAST_RADIUS, BARREL_MAX_DAMAGE, BARREL_LETHAL_RADIUS } from './hazards.js';
 import {
   PLAYER_RADIUS,
   raySphere,
@@ -36,9 +38,9 @@ import {
 } from './physics.js';
 
 /* ---------------------------------------------------------------------------
-   BAKAL — Free-for-All Deathmatch
-   Match rules: 7 combatants (you + 6 bots), first to 20 eliminations or the
-   highest score when the 5:00 clock runs out. Everyone can shoot everyone.
+   BAKAL — Free-for-All Deathmatch & Conquest 3-Flag
+   FFA: 7 combatants (you + 6 bots), first to 20 eliminations or highest score.
+   Conquest: 3v4 squads fighting over Foundry Sectors A/B/C (150 tickets each).
    --------------------------------------------------------------------------- */
 
 const WIN_KILLS = 20;
@@ -62,6 +64,7 @@ const CAREER_KEY = 'bakal-career-v1';
 const GRAPHICS_PRESETS = new Set(['low', 'med', 'high']);
 const CROSSHAIR_STYLES = new Set(['default', 'dot', 'cross']);
 const CROSSHAIR_COLORS = new Set(['white', 'amber', 'cyan', 'green']);
+const GAME_MODES = new Set(['ffa', 'conquest']);
 const debugMode = new URLSearchParams(window.location.search).has('debug');
 
 const $ = (id) => document.getElementById(id);
@@ -78,6 +81,7 @@ const settings = {
   crosshairStyle: 'default',
   crosshairColor: 'white',
   showPerf: false,
+  gameMode: 'ffa',
 };
 try {
   const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
@@ -91,6 +95,7 @@ try {
     if (CROSSHAIR_STYLES.has(raw.crosshairStyle)) settings.crosshairStyle = raw.crosshairStyle;
     if (CROSSHAIR_COLORS.has(raw.crosshairColor)) settings.crosshairColor = raw.crosshairColor;
     if (typeof raw.showPerf === 'boolean') settings.showPerf = raw.showPerf;
+    if (GAME_MODES.has(raw.gameMode)) settings.gameMode = raw.gameMode;
   }
 } catch {
   /* storage unavailable (private mode / file policy) — defaults still work */
@@ -125,7 +130,7 @@ function saveCareer() {
   }
 }
 
-/* Final display-referred grade: gentle split-tone, vignette, grain, hurt tint. */
+/* Final display-referred grade: gentle split-tone, vignette, grain, hurt & suppression tint. */
 const GradeShader = {
   uniforms: {
     tDiffuse: { value: null },
@@ -133,6 +138,7 @@ const GradeShader = {
     uBloom: { value: 0 },
     uTime: { value: 0 },
     uDamage: { value: 0 },
+    uSuppress: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -147,6 +153,7 @@ const GradeShader = {
     uniform float uBloom;
     uniform float uTime;
     uniform float uDamage;
+    uniform float uSuppress;
     varying vec2 vUv;
     void main() {
       vec2 uv = vUv;
@@ -164,9 +171,12 @@ const GradeShader = {
       col = mix(col, col * vec3(0.93, 1.0, 1.1), (1.0 - smoothstep(0.0, 0.42, l)) * 0.28);
       col = mix(col, col * vec3(1.08, 1.0, 0.91), smoothstep(0.42, 1.0, l) * 0.26);
       col = (col - 0.5) * 1.055 + 0.5;
+      if (uSuppress > 0.005) {
+        col = mix(col, vec3(l * 0.92, l * 0.96, l * 1.02), uSuppress * 0.34);
+      }
       vec2 q = (uv - 0.5) * vec2(1.14, 1.0);
       float vig = smoothstep(0.92, 0.32, length(q));
-      col *= mix(0.76, 1.0, vig);
+      col *= mix(0.76 - uSuppress * 0.34, 1.0, vig);
       col += vec3(1.0, 0.16, 0.07) * uDamage * (1.0 - vig) * 0.42;
       // Interleaved gradient noise: cheaper than a sin-hash on integrated GPUs.
       float g = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)) + uTime * 7.13)) - 0.5;
@@ -235,6 +245,7 @@ async function boot() {
   effects.setMuzzleParent(rig.viewRifle.userData.muzzle);
   const pickups = new PickupManager(scene, textures, world.colliders);
   const grenades = new GrenadeManager(scene, world, textures, effects, audio);
+  const objectives = new ObjectiveManager(scene, world.colliders, hud.tags);
 
   /* ----------------------------- Game state ----------------------------- */
   const G = {
@@ -250,9 +261,10 @@ async function boot() {
   };
 
   const player = {
-    kind: 'player', name: 'YOU', color: '#ffb35f', hex: 0xffb35f,
+    kind: 'player', name: 'YOU', color: '#ffb35f', hex: 0xffb35f, team: null,
     alive: false, x: 0, y: 0, z: 26.6, yaw: 0, eyeHeight: 1.68, spawnShield: 0, hp: 100, armor: 0, maxArmor: 50,
     kills: 0, deaths: 0, streak: 0, bestStreak: 0, shots: 0, hits: 0, headshotKills: 0, damageDealt: 0,
+    score: 0, captures: 0, assists: 0,
   };
 
   const ps = {
@@ -266,6 +278,9 @@ async function boot() {
     fireMode: 'auto', singleFired: false, sprintOutTimer: 0,
     fireCooldown: 0, autoReloadTimer: 0, dryCooldown: 0,
     grenades: 2, maxGrenades: 2, grenadeCooldown: 0, grenadeKillAccum: 0,
+    smokes: 1, maxSmokes: 2, smokeCooldown: 0, smokeKillAccum: 0,
+    spotCooldown: 0,
+    suppression: 0, suppressHold: 0, suppressAudioCooldown: 0,
     multiKillCount: 0, multiKillTimer: 0,
     bloom: 0, burstCount: 0, timeSinceShot: 99,
     recoilPitch: 0, recoilYaw: 0, recoilVelPitch: 0, recoilVelYaw: 0, recoilRecoverDelay: 0,
@@ -341,10 +356,12 @@ async function boot() {
 
   function getStandings() {
     const w = getWeapon();
+    const isCq = settings.gameMode === 'conquest';
     const arr = [{
       kind: 'player',
       name: 'YOU',
-      color: player.color,
+      color: isCq ? '#3eb8ff' : player.color,
+      team: player.team,
       kills: player.kills,
       deaths: player.deaths,
       streak: player.streak,
@@ -356,7 +373,8 @@ async function boot() {
       arr.push({
         kind: 'bot',
         name: b.def.name,
-        color: b.def.color,
+        color: b.combatant.color || b.def.color,
+        team: b.team,
         kills: b.kills,
         deaths: b.deaths,
         streak: botStreaks.get(b) || 0,
@@ -393,6 +411,8 @@ async function boot() {
   const bots = new BotManager({
     scene, world, camera, audio, effects, textures, tagsEl: hud.tags,
     getPlayer: () => player,
+    isBlockedBySmoke: (a, b) => grenades.isSegmentBlockedBySmoke(a, b),
+    getObjectives: () => objectives.getState(),
     onBotFire: handleBotFire,
     onBotDeath: (bot, attacker, info) => registerKill(attacker, bot.combatant, info),
   });
@@ -523,6 +543,9 @@ async function boot() {
     document.querySelectorAll('.segmented button[data-graphics]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.graphics === settings.graphics);
     });
+    document.querySelectorAll('#mode-group button[data-mode]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.mode === settings.gameMode);
+    });
     const sens = settings.sensitivity;
     const sensFill = `${((sens - 0.3) / 2.2) * 100}%`;
     for (const [sliderId, labelId] of [['sensitivity', 'sensitivity-value'], ['pause-sensitivity', 'pause-sensitivity-value']]) {
@@ -587,6 +610,18 @@ async function boot() {
     }
     return settings.showPerf;
   }
+
+  document.querySelectorAll('#mode-group button[data-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.mode;
+      if (!GAME_MODES.has(m)) return;
+      settings.gameMode = m;
+      updateSettingsUI();
+      saveSettings();
+      hud.setGameMode(m);
+      audio.uiClick();
+    });
+  });
 
   document.querySelectorAll('.segmented button[data-difficulty]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -858,6 +893,56 @@ async function boot() {
     return true;
   }
 
+  function throwPlayerSmoke() {
+    if (G.mode !== 'playing' || !player.alive) return false;
+    if (ps.smokes <= 0 || ps.smokeCooldown > 0) return false;
+    const cp = Math.cos(ps.pitch);
+    _dir.set(-Math.sin(ps.yaw) * cp, Math.sin(ps.pitch), -Math.cos(ps.yaw) * cp).normalize();
+    _origin.copy(camera.position).addScaledVector(_dir, 0.24);
+    _origin.y = Math.max(0.15, _origin.y - 0.06);
+    _playerVel.set(ps.velX, ps.velY, ps.velZ);
+    const thrown = grenades.throwSmoke(_origin, _dir, player, { velocity: _playerVel });
+    if (!thrown) return false;
+    ps.smokes--;
+    ps.smokeCooldown = 0.7;
+    hud.updateSmokes(ps.smokes, ps.maxSmokes);
+    rig.cancelInspect();
+    return true;
+  }
+
+  function spotEnemy() {
+    if (G.mode !== 'playing' || !player.alive || ps.spotCooldown > 0) return null;
+    const cp = Math.cos(ps.pitch);
+    _dir.set(-Math.sin(ps.yaw) * cp, Math.sin(ps.pitch), -Math.cos(ps.yaw) * cp).normalize();
+    _origin.copy(camera.position);
+    const worldHit = raycastWorld(_origin, _dir, world.colliders, 80, _worldHit);
+    const maxD = worldHit.hit ? worldHit.distance : 80;
+
+    let bestBot = null;
+    let bestAng = 0.14; // ~8 deg generous tactical spot cone
+    for (let i = 0; i < bots.bots.length; i++) {
+      const b = bots.bots[i];
+      if (!b.alive) continue;
+      if (!bots.isEnemy(player, b.combatant)) continue;
+      _tmp.set(b.pos.x - _origin.x, b.pos.y + 1.25 - _origin.y, b.pos.z - _origin.z);
+      const dist = _tmp.length();
+      if (dist > maxD + 0.6 || dist < 0.8) continue;
+      _tmp.divideScalar(dist);
+      const dot = _tmp.dot(_dir);
+      if (dot < Math.cos(bestAng)) continue;
+      if (grenades.isSegmentBlockedBySmoke(_origin, _tmp2.set(b.pos.x, b.pos.y + 1.25, b.pos.z))) continue;
+      bestAng = Math.acos(clamp(dot, -1, 1));
+      bestBot = b;
+    }
+
+    if (!bestBot) return null;
+    ps.spotCooldown = 0.45;
+    bots.spotBot(bestBot, player, 7.0);
+    audio.playSpotPing();
+    hud.showHint(`SPOTTED // ${bestBot.def.name}`, 1.2);
+    return bestBot;
+  }
+
   document.addEventListener('mousemove', (e) => {
     if (G.mode !== 'playing' || !player.alive) return;
     if (!debugMode && document.pointerLockElement !== canvas) return;
@@ -963,6 +1048,10 @@ async function boot() {
       setScoreboardOpen(true);
     } else if (e.code === 'KeyG' && player.alive) {
       throwPlayerGrenade();
+    } else if (e.code === 'KeyX' && player.alive) {
+      throwPlayerSmoke();
+    } else if (e.code === 'KeyE' && player.alive) {
+      spotEnemy();
     } else if (e.code === 'KeyR' && player.alive) startReload();
     else if (e.code === 'KeyB' && player.alive) toggleFireMode();
     else if (e.code === 'KeyF' && player.alive) rig.startInspect();
@@ -1132,6 +1221,112 @@ async function boot() {
     bots.nav.refreshRegion(c.minX - 0.6, c.maxX + 0.6, c.minZ - 0.6, c.maxZ + 0.6);
   }
 
+  function onBarrelNavChange(barrel) {
+    if (!barrel || !barrel.collider) return;
+    const c = barrel.collider;
+    bots.nav.refreshRegion(c.minX - 0.8, c.maxX + 0.8, c.minZ - 0.8, c.maxZ + 0.8);
+  }
+
+  function addSuppression(amount) {
+    if (!player.alive || amount <= 0) return;
+    ps.suppression = Math.min(1.0, ps.suppression + amount);
+    ps.suppressHold = Math.max(ps.suppressHold, 1.35);
+    if (ps.suppressAudioCooldown <= 0 && ps.suppression > 0.35) {
+      ps.suppressAudioCooldown = 0.28;
+      audio.playSuppressionPulse();
+    }
+  }
+
+  function onBarrelExplode(barrel, attacker) {
+    if (!barrel) return;
+    const blastPos = new THREE.Vector3(barrel.x, barrel.y + 0.52, barrel.z);
+    effects.explosion(blastPos);
+    audio.playExplosion({ position: blastPos, listener: { pos: camera.position, yaw: ps.yaw } });
+
+    const blastDist = camera.position.distanceTo(blastPos);
+    if (blastDist < 16) {
+      const k = 1 - blastDist / 16;
+      ps.shake = Math.min(1.85, ps.shake + k * k * 1.45);
+      ps.camPunchVelP += (Math.random() - 0.35) * k * 0.32;
+      ps.camPunchVelR += (Math.random() - 0.5) * k * 0.44;
+      addSuppression(k * 0.65);
+    }
+
+    bots.notifyShot(blastPos, attacker);
+    world.destructibles?.damageInRadius(blastPos, 6.5, 160, {
+      effects,
+      audio,
+      listener: { pos: camera.position, yaw: ps.yaw },
+      onDestroy: onCrateDestroyed,
+    });
+    // Chain-trigger adjacent fuel barrels with staggered fuse
+    world.hazards?.triggerInRadius(blastPos, 7.5, attacker, 0.18, barrelHooks);
+
+    const hits = evaluateBlastHits(
+      blastPos,
+      BARREL_BLAST_RADIUS,
+      BARREL_MAX_DAMAGE,
+      BARREL_LETHAL_RADIUS,
+      combatantsList,
+      world.colliders
+    );
+
+    const attackerIsPlayer = !!attacker && attacker.kind === 'player';
+    let anyHitBot = false;
+    let anyKillBot = false;
+
+    for (let i = 0; i < hits.length; i++) {
+      if (G.mode !== 'playing') break;
+      const hit = hits[i];
+      const c = hit.combatant;
+      if (!c) continue;
+      if (c.kind === 'bot' && c.bot) {
+        if (attacker && attacker !== c && !bots.isEnemy(attacker, c)) continue;
+        const dmg = Math.round(hit.dmg);
+        if (dmg <= 0) continue;
+        const res = bots.damageBot(c.bot, dmg, attacker, {
+          headshot: false,
+          hitDir: hit.dir,
+          weaponName: 'FUEL BARREL',
+          explosiveBarrel: true,
+        });
+        if (res.hit) {
+          if (attackerIsPlayer) {
+            anyHitBot = true;
+            if (res.killed) anyKillBot = true;
+            player.damageDealt += dmg;
+          }
+          _tmp.set(c.bot.pos.x, c.bot.pos.y + 1.1, c.bot.pos.z);
+          effects.hitSpark(_tmp, hit.dir, res.killed ? [2.5, 0.62, 0.24] : [2.0, 0.48, 0.22], res.killed ? 16 : 9);
+        }
+      } else if (c.kind === 'player') {
+        if (attacker && attacker !== player && !bots.isEnemy(attacker, player)) continue;
+        const pDmg = attacker === player ? hit.dmg * 0.6 : hit.dmg * 0.85;
+        if (pDmg > 0) {
+          damagePlayer(pDmg, attacker, {
+            headshot: false,
+            explosiveBarrel: true,
+            weaponName: 'FUEL BARREL',
+            sourcePos: blastPos,
+          });
+        }
+      }
+    }
+
+    if (anyHitBot && attackerIsPlayer) {
+      hud.showHitmarker(false, anyKillBot);
+      audio.hit({ headshot: false, kill: anyKillBot });
+    }
+  }
+
+  const barrelHooks = {
+    effects,
+    audio,
+    listener: _audioListener,
+    onExplode: onBarrelExplode,
+    onNavChange: onBarrelNavChange,
+  };
+
   function handleBlastDamage(blast) {
     if (!blast || G.mode !== 'playing') return;
     const blastDist = camera.position.distanceTo(blast.pos);
@@ -1140,6 +1335,7 @@ async function boot() {
       ps.shake = Math.min(1.6, ps.shake + k * k * 1.15);
       ps.camPunchVelP += (Math.random() - 0.35) * k * 0.25;
       ps.camPunchVelR += (Math.random() - 0.5) * k * 0.38;
+      addSuppression(k * 0.42);
     }
     bots.notifyShot(blast.pos, blast.thrower);
     world.destructibles?.damageInRadius(blast.pos, blast.radius * 0.78, 145, {
@@ -1148,6 +1344,7 @@ async function boot() {
       listener: { pos: camera.position, yaw: ps.yaw },
       onDestroy: onCrateDestroyed,
     });
+    world.hazards?.triggerInRadius(blast.pos, blast.radius * 0.85, blast.thrower, 0.14, barrelHooks);
 
     const thrower = blast.thrower;
     const throwerIsPlayer = !!thrower && thrower.kind === 'player';
@@ -1160,6 +1357,7 @@ async function boot() {
       const c = hit.combatant;
       if (!c) continue;
       if (c.kind === 'bot' && c.bot) {
+        if (thrower && thrower !== c && !bots.isEnemy(thrower, c)) continue;
         const dmg = Math.round(hit.dmg);
         if (dmg <= 0) continue;
         const res = bots.damageBot(c.bot, dmg, thrower, {
@@ -1178,6 +1376,7 @@ async function boot() {
           effects.hitSpark(_tmp, hit.dir, res.killed ? [2.3, 0.58, 0.26] : [1.9, 0.42, 0.22], res.killed ? 14 : 8);
         }
       } else if (c.kind === 'player') {
+        if (thrower && thrower !== player && !bots.isEnemy(thrower, player)) continue;
         const selfDmg = hit.dmg * 0.65;
         if (selfDmg > 0) {
           damagePlayer(selfDmg, thrower, {
@@ -1218,6 +1417,7 @@ async function boot() {
     const hLen = Math.hypot(dx, dz) || 1;
     const pan = clamp((dx * rx + dz * rz) / hLen, -1, 1);
     audio.playBulletWhiz(pan);
+    addSuppression(clamp((1 - missDist / 2.4) * 0.34, 0.08, 0.34));
     return true;
   }
 
@@ -1273,7 +1473,7 @@ async function boot() {
 
     const spd = Math.hypot(ps.velX, ps.velZ);
     const moveSpread = clamp(spd / 5.0, 0, 1) * (ps.adsActive ? w.moveSpreadAds : w.moveSpreadHip);
-    let spread = (ps.adsActive ? w.adsSpread : w.hipSpread) + moveSpread + ps.bloom + (!ps.onGround ? w.airSpread : 0);
+    let spread = (ps.adsActive ? w.adsSpread : w.hipSpread) + moveSpread + ps.bloom + ps.suppression * 0.0045 + (!ps.onGround ? w.airSpread : 0);
     if (ps.crouching) spread *= 0.72;
 
     const pellets = w.pellets || 1;
@@ -1283,11 +1483,13 @@ async function boot() {
 
     const botHits = new Map();
     const crateHits = new Map();
+    const barrelHits = new Map();
     let tracerCount = 0;
     let decalCount = 0;
     let anyHit = false;
     let anyHead = false;
     let anyKill = false;
+    let anyBarrelHit = false;
     let smokeDirX = baseDx, smokeDirY = baseDy, smokeDirZ = baseDz;
 
     for (let pi = 0; pi < pellets; pi++) {
@@ -1310,7 +1512,7 @@ async function boot() {
         endPoint = ch.point;
         if (ch.shielded) {
           effects.hitSpark(ch.point, _dir, [0.45, 1.75, 2.6], pellets > 1 ? 4 : 10);
-        } else {
+        } else if (bots.isEnemy(player, ch.bot.combatant)) {
           const mult = ch.part === 'head' ? w.headMult : ch.part === 'legs' ? w.legMult : 1.0;
           const distSpan = Math.max(1, w.falloffEnd - w.falloffStart);
           const distT = clamp((ch.distance - w.falloffStart) / distSpan, 0, 1);
@@ -1334,7 +1536,14 @@ async function boot() {
       } else if (worldHit.hit) {
         endPoint = worldHit.point;
         const cCol = worldHit.collider;
-        if (cCol && cCol.destructibleId !== undefined && world.destructibles) {
+        if (cCol && cCol.barrelId !== undefined && world.hazards) {
+          const bMul = w.id === 'sniper' ? 1.35 : 1.0;
+          const distSpan = Math.max(1, w.falloffEnd - w.falloffStart);
+          const distT = clamp((worldHit.distance - w.falloffStart) / distSpan, 0, 1);
+          const bDmg = (w.damage - distT * (w.damage - w.damageFar)) * bMul;
+          barrelHits.set(cCol.barrelId, (barrelHits.get(cCol.barrelId) || 0) + bDmg);
+          effects.hitSpark(worldHit.point, worldHit.normal, [2.6, 1.25, 0.35], 7);
+        } else if (cCol && cCol.destructibleId !== undefined && world.destructibles) {
           const cMul = w.id === 'sniper' ? 1.25 : 1.0;
           const distSpan = Math.max(1, w.falloffEnd - w.falloffStart);
           const distT = clamp((worldHit.distance - w.falloffStart) / distSpan, 0, 1);
@@ -1365,6 +1574,14 @@ async function boot() {
       }
     }
 
+    if (barrelHits.size > 0 && world.hazards) {
+      barrelHooks.listener = { pos: camera.position, yaw: ps.yaw };
+      for (const [bid, dmg] of barrelHits.entries()) {
+        const res = world.hazards.damage(bid, dmg, player, barrelHooks);
+        if (res.hit) anyBarrelHit = true;
+      }
+    }
+
     if (crateHits.size > 0 && world.destructibles) {
       const cHooks = { effects, audio, listener: { pos: camera.position, yaw: ps.yaw }, onDestroy: onCrateDestroyed };
       for (const [cid, agg] of crateHits.entries()) {
@@ -1386,6 +1603,9 @@ async function boot() {
       player.hits++;
       hud.showHitmarker(anyHead, anyKill);
       audio.hit({ headshot: anyHead, kill: anyKill });
+    } else if (anyBarrelHit) {
+      hud.showHitmarker(false, false);
+      audio.hit({ headshot: false, kill: false });
     }
 
     _dir.set(smokeDirX, smokeDirY, smokeDirZ);
@@ -1456,29 +1676,37 @@ async function boot() {
         if (ch.shielded) {
           effects.hitSpark(ch.point, dir, [0.45, 1.75, 2.6], 9);
         } else if (ch.kind === 'player') {
-          hitPlayer = true;
-          const mult = ch.part === 'head' ? 1.55 : ch.part === 'legs' ? 0.72 : 1.0;
-          damagePlayer(perRayDamage * mult, bot.combatant, {
-            headshot: ch.part === 'head',
-            weaponName: wName,
-            sourcePos: origin,
-          });
-          effects.hitSpark(ch.point, dir, [1.5, 0.55, 0.35], 6);
+          if (bots.isEnemy(bot.combatant, player)) {
+            hitPlayer = true;
+            const mult = ch.part === 'head' ? 1.55 : ch.part === 'legs' ? 0.72 : 1.0;
+            damagePlayer(perRayDamage * mult, bot.combatant, {
+              headshot: ch.part === 'head',
+              weaponName: wName,
+              sourcePos: origin,
+            });
+            effects.hitSpark(ch.point, dir, [1.5, 0.55, 0.35], 6);
+          }
         } else {
           const other = ch.bot;
-          const mult = ch.part === 'head' ? 1.55 : ch.part === 'legs' ? 0.72 : 1.0;
-          const res = bots.damageBot(other, perRayDamage * mult, bot.combatant, {
-            headshot: ch.part === 'head',
-            hitDir: dir,
-            weaponName: wName,
-          });
-          if (res.hit) effects.hitSpark(ch.point, dir, [1.85, 0.55, 0.3], 7);
+          if (bots.isEnemy(bot.combatant, other.combatant)) {
+            const mult = ch.part === 'head' ? 1.55 : ch.part === 'legs' ? 0.72 : 1.0;
+            const res = bots.damageBot(other, perRayDamage * mult, bot.combatant, {
+              headshot: ch.part === 'head',
+              hitDir: dir,
+              weaponName: wName,
+            });
+            if (res.hit) effects.hitSpark(ch.point, dir, [1.85, 0.55, 0.3], 7);
+          }
         }
       } else if (worldHit.hit) {
         endPoint = worldHit.point;
         rayDist = worldHit.distance;
         const cCol = worldHit.collider;
-        if (cCol && cCol.destructibleId !== undefined && world.destructibles) {
+        if (cCol && cCol.barrelId !== undefined && world.hazards) {
+          barrelHooks.listener = { pos: camera.position, yaw: ps.yaw };
+          world.hazards.damage(cCol.barrelId, perRayDamage * 0.6, bot.combatant, barrelHooks);
+          effects.hitSpark(worldHit.point, worldHit.normal, [2.4, 1.15, 0.3], 5);
+        } else if (cCol && cCol.destructibleId !== undefined && world.destructibles) {
           world.destructibles.damage(cCol.destructibleId, perRayDamage * 0.45, worldHit.point, worldHit.normal, {
             effects,
             audio,
@@ -1491,7 +1719,7 @@ async function boot() {
       } else {
         endPoint = _bEnd.copy(origin).addScaledVector(dir, 85);
       }
-      if (!hitPlayer) checkBulletWhiz(origin, dir, rayDist);
+      if (!hitPlayer && bots.isEnemy(bot.combatant, player)) checkBulletWhiz(origin, dir, rayDist);
       effects.tracer(origin, endPoint);
       return;
     }
@@ -1504,6 +1732,7 @@ async function boot() {
 
     const botHits = new Map();
     const botCrateHits = new Map();
+    const botBarrelHits = new Map();
     let playerDmg = 0;
     let playerHead = false;
     let playerHitPoint = null;
@@ -1529,33 +1758,39 @@ async function boot() {
         if (ch.shielded) {
           if (pi < 3) effects.hitSpark(ch.point, _bDir, [0.45, 1.75, 2.6], 4);
         } else if (ch.kind === 'player') {
-          const mult = ch.part === 'head' ? 1.55 : ch.part === 'legs' ? 0.72 : 1.0;
-          playerDmg += perRayDamage * mult;
-          if (ch.part === 'head') playerHead = true;
-          playerHitPoint = ch.point;
-          if (!playerHitDir) playerHitDir = _bDir.clone();
+          if (bots.isEnemy(bot.combatant, player)) {
+            const mult = ch.part === 'head' ? 1.55 : ch.part === 'legs' ? 0.72 : 1.0;
+            playerDmg += perRayDamage * mult;
+            if (ch.part === 'head') playerHead = true;
+            playerHitPoint = ch.point;
+            if (!playerHitDir) playerHitDir = _bDir.clone();
+          }
         } else {
           const other = ch.bot;
-          const mult = ch.part === 'head' ? 1.55 : ch.part === 'legs' ? 0.72 : 1.0;
-          const prev = botHits.get(other);
-          if (prev) {
-            prev.dmg += perRayDamage * mult;
-            if (ch.part === 'head') prev.headshot = true;
-            prev.point.copy(ch.point);
-          } else {
-            botHits.set(other, {
-              dmg: perRayDamage * mult,
-              headshot: ch.part === 'head',
-              point: ch.point.clone(),
-              dir: _bDir.clone(),
-            });
+          if (bots.isEnemy(bot.combatant, other.combatant)) {
+            const mult = ch.part === 'head' ? 1.55 : ch.part === 'legs' ? 0.72 : 1.0;
+            const prev = botHits.get(other);
+            if (prev) {
+              prev.dmg += perRayDamage * mult;
+              if (ch.part === 'head') prev.headshot = true;
+              prev.point.copy(ch.point);
+            } else {
+              botHits.set(other, {
+                dmg: perRayDamage * mult,
+                headshot: ch.part === 'head',
+                point: ch.point.clone(),
+                dir: _bDir.clone(),
+              });
+            }
           }
         }
       } else if (worldHit.hit) {
         endPoint = worldHit.point;
         rayDist = worldHit.distance;
         const cCol = worldHit.collider;
-        if (cCol && cCol.destructibleId !== undefined && world.destructibles) {
+        if (cCol && cCol.barrelId !== undefined && world.hazards) {
+          botBarrelHits.set(cCol.barrelId, (botBarrelHits.get(cCol.barrelId) || 0) + perRayDamage * 0.6);
+        } else if (cCol && cCol.destructibleId !== undefined && world.destructibles) {
           const prevC = botCrateHits.get(cCol.destructibleId);
           if (prevC) {
             prevC.dmg += perRayDamage * 0.45;
@@ -1574,12 +1809,19 @@ async function boot() {
         endPoint = _bEnd.copy(origin).addScaledVector(_bDir, 65);
       }
 
-      if (!whizTriggered && playerDmg <= 0 && (!ch || ch.kind !== 'player')) {
+      if (!whizTriggered && playerDmg <= 0 && (!ch || ch.kind !== 'player') && bots.isEnemy(bot.combatant, player)) {
         if (checkBulletWhiz(origin, _bDir, rayDist)) whizTriggered = true;
       }
       if (tracerCount < 4) {
         effects.tracer(origin, endPoint);
         tracerCount++;
+      }
+    }
+
+    if (botBarrelHits.size > 0 && world.hazards) {
+      barrelHooks.listener = { pos: camera.position, yaw: ps.yaw };
+      for (const [bid, dmg] of botBarrelHits.entries()) {
+        world.hazards.damage(bid, dmg, bot.combatant, barrelHooks);
       }
     }
 
@@ -1612,6 +1854,7 @@ async function boot() {
 
   function damagePlayer(amount, attacker, info = {}) {
     if (G.mode !== 'playing' || !player.alive || player.spawnShield > 0) return;
+    if (attacker && attacker !== player && !bots.isEnemy(attacker, player)) return;
     let hpDamage = amount;
     if (player.armor > 0 && !info.headshot) {
       const prevArmor = player.armor;
@@ -1668,6 +1911,9 @@ async function boot() {
     ps.slideTimer = 0;
     ps.slideCooldown = 0;
     ps.slideDustTimer = 0;
+    ps.suppression = 0;
+    ps.suppressHold = 0;
+    hud.setSuppression(0);
     ps.reloading = false;
     ps.reloadT = 0;
     ps.shellReloadTimer = 0;
@@ -1691,13 +1937,16 @@ async function boot() {
     hud.spawnShield.classList.add('is-hidden');
     if (killer && killer !== player) registerKill(killer, player, info);
     else if (killer === player) {
+      if (settings.gameMode === 'conquest' && player.team) objectives.onKill(player.team);
       hud.addFeed(null, player, info, player);
       const standings = getStandings();
       hud.updateLeaderboard(standings);
       if (scoreboardOpen) refreshScoreboard();
     }
     if (G.mode !== 'playing') return;
-    const killerLabel = killer === player ? 'YOUR OWN FRAG' : (killer ? killer.name : 'THE YARD');
+    const killerLabel = killer === player
+      ? (info.explosiveBarrel ? 'YOUR OWN BARREL' : 'YOUR OWN FRAG')
+      : (killer ? killer.name : 'THE YARD');
     hud.showRespawn(killerLabel);
   }
 
@@ -1706,18 +1955,43 @@ async function boot() {
     const victimIsPlayer = !!victim && victim.kind === 'player';
     const w = getWeapon();
     const bonus = w.killBonus || 30;
+    const isConquest = settings.gameMode === 'conquest';
+
+    // Spot assist when an ally finishes an enemy spotted by the player
+    if (!victimIsPlayer && victim && victim.bot && victim.bot.spottedTimer > 0 && victim.bot.spottedBy === player && !killerIsPlayer && killer && (!isConquest || !bots.isEnemy(killer, player))) {
+      player.assists += 1;
+      player.score += 25;
+      hud.pushScoreEvent(25, 'SPOT ASSIST', 'blue');
+    }
+
     if (!victimIsPlayer && victim && victim.bot) {
       botStreaks.set(victim.bot, 0);
       if (victim.bot.pos && G.mode === 'playing') {
         pickups.spawnDrop(victim.bot.pos.x, victim.bot.pos.z);
       }
     }
+
+    if (isConquest && G.mode === 'playing') {
+      const victimTeam = victimIsPlayer ? player.team : (victim && (victim.team || (victim.bot && victim.bot.team)));
+      if (victimTeam) objectives.onKill(victimTeam);
+    }
+
     if (killer && killer !== victim) {
       if (killerIsPlayer) {
         player.kills++;
         player.streak++;
         player.bestStreak = Math.max(player.bestStreak, player.streak);
-        if (info.headshot) player.headshotKills++;
+        player.score += 100;
+        hud.pushScoreEvent(100, 'ENEMY ELIMINATED', 'amber');
+        if (info.headshot) {
+          player.headshotKills++;
+          player.score += 25;
+          hud.pushScoreEvent(25, 'HEADSHOT BONUS', 'amber');
+        }
+        if (info.explosiveBarrel) {
+          player.score += 50;
+          hud.pushScoreEvent(50, 'EXPLOSIVE BARREL KILL', 'danger');
+        }
         ps.reserve += bonus;
         if (ps.ammoByWeapon[ps.weaponId]) ps.ammoByWeapon[ps.weaponId].reserve = ps.reserve;
         if (ps.multiKillTimer > 0) ps.multiKillCount++;
@@ -1731,6 +2005,14 @@ async function boot() {
             hud.updateGrenades(ps.grenades, ps.maxGrenades);
           }
         }
+        ps.smokeKillAccum++;
+        if (ps.smokeKillAccum >= 2) {
+          ps.smokeKillAccum -= 2;
+          if (ps.smokes < ps.maxSmokes) {
+            ps.smokes = Math.min(ps.maxSmokes, ps.smokes + 1);
+            hud.updateSmokes(ps.smokes, ps.maxSmokes);
+          }
+        }
       } else if (killer.kind === 'bot') {
         killer.bot.kills++;
         botStreaks.set(killer.bot, (botStreaks.get(killer.bot) || 0) + 1);
@@ -1742,20 +2024,27 @@ async function boot() {
       if (ps.multiKillCount >= 2 || player.streak >= 3) {
         audio.playStreak(Math.max(ps.multiKillCount, player.streak));
       }
-      hud.showHint(`+${bonus} RESERVE ROUNDS // ${player.kills} / ${WIN_KILLS} ELIMINATIONS`, 2.0);
+      hud.showHint(
+        isConquest
+          ? `+${bonus} RESERVE ROUNDS // -2 RED TICKETS`
+          : `+${bonus} RESERVE ROUNDS // ${player.kills} / ${WIN_KILLS} ELIMINATIONS`,
+        2.0
+      );
     }
     hud.addFeed(killer, victim, info, player);
     const standings = getStandings();
-    if (standings[0]) cachedLeader = standings[0].kind === 'player' ? 'YOU' : standings[0].name;
+    if (standings[0]) cachedLeader = isConquest ? 'BLUE' : (standings[0].kind === 'player' ? 'YOU' : standings[0].name);
     hud.updateLeaderboard(standings);
     if (scoreboardOpen) refreshScoreboard();
 
-    if (killerIsPlayer && player.kills >= WIN_KILLS) {
-      endMatch(killer, 'score');
-      return;
-    }
-    if (killer && killer.kind === 'bot' && killer.bot.kills >= WIN_KILLS) {
-      endMatch(killer, 'score');
+    if (!isConquest) {
+      if (killerIsPlayer && player.kills >= WIN_KILLS) {
+        endMatch(killer, 'score');
+        return;
+      }
+      if (killer && killer.kind === 'bot' && killer.bot.kills >= WIN_KILLS) {
+        endMatch(killer, 'score');
+      }
     }
   }
 
@@ -1838,6 +2127,13 @@ async function boot() {
     ps.autoReloadTimer = 0;
     ps.grenades = ps.maxGrenades;
     ps.grenadeCooldown = 0;
+    ps.smokes = Math.max(ps.smokes, 1);
+    ps.smokeCooldown = 0;
+    ps.spotCooldown = 0;
+    ps.suppression = 0;
+    ps.suppressHold = 0;
+    ps.suppressAudioCooldown = 0;
+    hud.setSuppression(0);
     ps.multiKillCount = 0;
     ps.multiKillTimer = 0;
     resetRecoilState();
@@ -1862,6 +2158,7 @@ async function boot() {
     hud.clearDamageIndicators();
     hud.hideRespawn();
     hud.updateGrenades(ps.grenades, ps.maxGrenades);
+    hud.updateSmokes(ps.smokes, ps.maxSmokes);
     hud.crosshair.style.opacity = '';
     if (hud.scopeOverlay) hud.scopeOverlay.style.opacity = '0';
     hud.showHint(`REDEPLOYED // SPAWN SHIELD ${SPAWN_SHIELD.toFixed(1)}s`, 2.0);
@@ -1875,6 +2172,7 @@ async function boot() {
     audio.setVolume(settings.volume);
     audio.resume();
     bots.setDifficulty(settings.difficulty);
+    const isConquest = settings.gameMode === 'conquest';
 
     G.mode = 'playing';
     G.elapsed = 0;
@@ -1882,12 +2180,14 @@ async function boot() {
     G.damageFlash = 0;
     G.winner = null;
     G.endReason = null;
-    cachedLeader = 'YOU';
+    cachedLeader = isConquest ? 'BLUE' : 'YOU';
     setScoreboardOpen(false);
 
     Object.assign(player, {
-      alive: true, hp: 100, armor: 0, maxArmor: 50, kills: 0, deaths: 0, streak: 0, bestStreak: 0, shots: 0, hits: 0,
-      headshotKills: 0, damageDealt: 0, spawnShield: SPAWN_SHIELD, x: 0, y: 0, z: 26.6, yaw: 0, eyeHeight: 1.68,
+      alive: true, hp: 100, armor: 0, maxArmor: 50, team: isConquest ? 'blue' : null,
+      kills: 0, deaths: 0, streak: 0, bestStreak: 0, shots: 0, hits: 0,
+      headshotKills: 0, damageDealt: 0, score: 0, captures: 0, assists: 0,
+      spawnShield: SPAWN_SHIELD, x: 0, y: 0, z: 26.6, yaw: 0, eyeHeight: 1.68,
     });
     initLoadout();
     const startW = getWeapon();
@@ -1900,6 +2200,9 @@ async function boot() {
       singleFired: false, sprintOutTimer: 0,
       fireCooldown: 0, autoReloadTimer: 0, dryCooldown: 0,
       grenades: 2, maxGrenades: 2, grenadeCooldown: 0, grenadeKillAccum: 0,
+      smokes: 1, maxSmokes: 2, smokeCooldown: 0, smokeKillAccum: 0,
+      spotCooldown: 0,
+      suppression: 0, suppressHold: 0, suppressAudioCooldown: 0,
       multiKillCount: 0, multiKillTimer: 0,
       respawnTimer: 0, lastDamageTime: -99, damageAge: 99, shake: 0, bobTime: 0, stepAccum: 0,
       deathDrop: 0, deathRoll: 0, jumpQueued: false,
@@ -1912,10 +2215,13 @@ async function boot() {
     keys.clear();
 
     for (const b of bots.bots) botStreaks.set(b, 0);
+    bots.setGameMode(settings.gameMode);
     bots.resetMatch();
     bots.setActive(true);
     pickups.resetMatch();
     grenades.resetMatch();
+    objectives.resetMatch(isConquest);
+    world.hazards?.resetMatch();
     world.destructibles?.resetMatch();
     bots.nav.rebuild();
     choosePlayerSpawn();
@@ -1933,10 +2239,13 @@ async function boot() {
     updateCamera(0.016);
 
     hud.resetForMatch();
+    hud.setGameMode(settings.gameMode);
     hud.setActiveWeapon(startW);
     hud.setCrosshairStyle(settings.crosshairStyle, settings.crosshairColor);
     hud.setPerfVisible(settings.showPerf);
     hud.updateGrenades(ps.grenades, ps.maxGrenades);
+    hud.updateSmokes(ps.smokes, ps.maxSmokes);
+    hud.updateConquest(objectives.getState());
     hud.menu.classList.add('is-hidden');
     hud.pause.classList.add('is-hidden');
     hud.hideEnd();
@@ -1946,9 +2255,12 @@ async function boot() {
     hud.updateLeaderboard(getStandings());
     hud.updateVitals(player, ps, false);
     hud.updateWeapon(player, ps, { adsAmount: 0, sprinting: false, moving: false, reloadDuration: ps.reloadDur, weapon: startW, scopeBlend: 0 });
-    hud.updateTimer(G.timeLeft, 'YOU');
+    hud.updateTimer(G.timeLeft, cachedLeader);
     hud.showMatchStart();
-    hud.showHint('FREE-FOR-ALL // FIRST TO 20 ELIMINATIONS', 3.0);
+    hud.showHint(
+      isConquest ? 'CONQUEST // CAPTURE A, B & C TO BLEED RED TICKETS' : 'FREE-FOR-ALL // FIRST TO 20 ELIMINATIONS',
+      3.0
+    );
     requestLock();
   }
 
@@ -1987,6 +2299,12 @@ async function boot() {
   }
 
   function endMatchByTime() {
+    if (settings.gameMode === 'conquest') {
+      const obj = objectives.getState();
+      const winnerTeam = obj.blueTickets >= obj.redTickets ? 'blue' : 'red';
+      endMatch(winnerTeam, 'time');
+      return;
+    }
     const standings = getStandings();
     const top = standings[0];
     endMatch(top, 'time');
@@ -2002,6 +2320,8 @@ async function boot() {
     keys.clear();
     setScoreboardOpen(false);
     bots.setActive(false);
+    objectives.setEnabled(false);
+    hud.setSuppression(0);
     if (document.pointerLockElement) {
       try {
         document.exitPointerLock();
@@ -2018,25 +2338,51 @@ async function boot() {
     rig.setVisible(false);
 
     const standings = getStandings();
-    const victory = !!winner && winner.kind === 'player';
+    const isConquest = settings.gameMode === 'conquest';
+    const victory = isConquest
+      ? winner === 'blue' || (winner && winner.team === 'blue')
+      : (!!winner && winner.kind === 'player');
     const top = standings[0];
-    const reasonKicker = reason === 'score' ? `MATCH COMPLETE // FIRST TO ${WIN_KILLS}` : 'TIME EXPIRED // LEADER WINS';
+    const objState = objectives.getState();
+    let reasonKicker;
+    let title;
     let subtitle;
-    if (reason === 'score') {
-      subtitle = victory ? 'The yard is yours. For now.' : `${winner && winner.name ? winner.name : top.name} reached ${WIN_KILLS} first. The yard belongs to them.`;
+    if (isConquest) {
+      const bT = Math.ceil(objState.blueTickets);
+      const rT = Math.ceil(objState.redTickets);
+      reasonKicker = reason === 'tickets' ? 'CONQUEST COMPLETE // TICKETS DEPLETED' : 'TIME EXPIRED // HIGHEST TICKETS';
+      title = victory ? 'BLUE SQUAD VICTORY' : 'RED HOSTILES VICTORY';
+      subtitle = victory
+        ? `Foundry secured (${bT} vs ${rT} tickets). Your squad held the line.`
+        : `Sectors lost (${bT} vs ${rT} tickets). Regroup and push A, B, and C.`;
     } else {
-      subtitle = victory ? 'Time ran out with you on top. The yard is yours.' : `Time ran out. ${top.name === 'YOU' ? 'You' : top.name} led the yard.`;
+      reasonKicker = reason === 'score' ? `MATCH COMPLETE // FIRST TO ${WIN_KILLS}` : 'TIME EXPIRED // LEADER WINS';
+      title = victory ? 'VICTORY' : 'DEFEAT';
+      if (reason === 'score') {
+        subtitle = victory ? 'The yard is yours. For now.' : `${winner && winner.name ? winner.name : top.name} reached ${WIN_KILLS} first. The yard belongs to them.`;
+      } else {
+        subtitle = victory ? 'Time ran out with you on top. The yard is yours.' : `Time ran out. ${top.name === 'YOU' ? 'You' : top.name} led the yard.`;
+      }
     }
     const acc = player.shots > 0 ? Math.round((player.hits / player.shots) * 100) : 0;
     const kd = player.deaths === 0 ? player.kills : player.kills / player.deaths;
-    const stats = [
-      { label: 'ELIMINATIONS', value: player.kills, accent: true },
-      { label: 'DEATHS', value: player.deaths },
-      { label: 'K/D RATIO', value: kd.toFixed(2) },
-      { label: 'BEST STREAK', value: player.bestStreak },
-      { label: 'ACCURACY', value: `${acc}%` },
-      { label: 'HEADSHOT KILLS', value: player.headshotKills },
-    ];
+    const stats = isConquest
+      ? [
+          { label: 'SCORE', value: player.score, accent: true },
+          { label: 'CAPTURES', value: player.captures },
+          { label: 'ELIMINATIONS', value: player.kills },
+          { label: 'K/D RATIO', value: kd.toFixed(2) },
+          { label: 'ASSISTS', value: player.assists },
+          { label: 'ACCURACY', value: `${acc}%` },
+        ]
+      : [
+          { label: 'ELIMINATIONS', value: player.kills, accent: true },
+          { label: 'DEATHS', value: player.deaths },
+          { label: 'K/D RATIO', value: kd.toFixed(2) },
+          { label: 'BEST STREAK', value: player.bestStreak },
+          { label: 'ACCURACY', value: `${acc}%` },
+          { label: 'HEADSHOT KILLS', value: player.headshotKills },
+        ];
     career.matches += 1;
     if (victory) career.wins += 1;
     career.kills += player.kills;
@@ -2045,7 +2391,7 @@ async function boot() {
     career.bestStreak = Math.max(career.bestStreak, player.bestStreak);
     saveCareer();
     hud.updateCareer(career);
-    hud.showEnd({ victory, kicker: reasonKicker, title: victory ? 'VICTORY' : 'DEFEAT', subtitle, standings, stats, player, career });
+    hud.showEnd({ victory, kicker: reasonKicker, title, subtitle, standings, stats, player, career });
   }
 
   function enterMenu() {
@@ -2068,6 +2414,8 @@ async function boot() {
     hud.pause.classList.add('is-hidden');
     hud.hideEnd();
     hud.setHudVisible(false);
+    hud.setSuppression(0);
+    hud.setGameMode(settings.gameMode);
     if (hud.scopeOverlay) hud.scopeOverlay.style.opacity = '0';
     hud.hideRespawn();
     hud.hideHint();
@@ -2078,11 +2426,14 @@ async function boot() {
     player.hp = 100;
     player.armor = 0;
     player.maxArmor = 50;
+    player.team = null;
     player.x = 0;
     player.y = 0;
     player.z = 26.6;
     player.spawnShield = 0;
     ps.pos.set(0, 0, 26.6);
+    ps.suppression = 0;
+    ps.suppressHold = 0;
     rig.cancelReload();
     rig.setWeapon(settings.weapon || DEFAULT_WEAPON_ID, { instant: true });
     rig.reset();
@@ -2091,9 +2442,12 @@ async function boot() {
     updateWeaponCardUI(settings.weapon || DEFAULT_WEAPON_ID);
     for (const b of bots.bots) botStreaks.set(b, 0);
     bots.setActive(false);
+    bots.setGameMode('ffa');
     bots.resetMatch();
     pickups.resetMatch();
     grenades.resetMatch();
+    objectives.resetMatch(false);
+    world.hazards?.resetMatch();
     world.destructibles?.resetMatch();
     bots.nav.rebuild();
     effects.clear();
@@ -2321,6 +2675,9 @@ async function boot() {
     if (ps.sprintOutTimer > 0) ps.sprintOutTimer = Math.max(0, ps.sprintOutTimer - dt);
     if (ps.swapTimer > 0) ps.swapTimer = Math.max(0, ps.swapTimer - dt);
     if (ps.grenadeCooldown > 0) ps.grenadeCooldown = Math.max(0, ps.grenadeCooldown - dt);
+    if (ps.smokeCooldown > 0) ps.smokeCooldown = Math.max(0, ps.smokeCooldown - dt);
+    if (ps.spotCooldown > 0) ps.spotCooldown = Math.max(0, ps.spotCooldown - dt);
+    if (ps.suppressAudioCooldown > 0) ps.suppressAudioCooldown = Math.max(0, ps.suppressAudioCooldown - dt);
     if (ps.reloading) {
       const w = getWeapon();
       if (w.reloadType === 'shell') {
@@ -2356,6 +2713,34 @@ async function boot() {
     }
   }
 
+  const objHooks = {
+    onNeutralized(flag, team, playerInside) {
+      if (team === 'blue' && playerInside) {
+        player.score += 100;
+        hud.pushScoreEvent(100, 'FLAG NEUTRALIZED', 'blue');
+      }
+    },
+    onCaptured(flag, team, playerInside) {
+      if (team === 'blue') {
+        audio.playObjectiveCapture(true);
+        if (playerInside) {
+          player.captures += 1;
+          player.score += 250;
+          hud.pushScoreEvent(250, 'FLAG CAPTURED', 'blue');
+        } else {
+          hud.pushScoreEvent(50, 'SECTOR SECURED', 'blue');
+        }
+        hud.showHint(`SECTOR ${flag.id} SECURED BY BLUE SQUAD`, 2.0);
+      } else {
+        audio.playObjectiveCapture(false);
+        hud.showHint(`SECTOR ${flag.id} LOST TO RED HOSTILES`, 2.0, true);
+      }
+    },
+    onCaptureTick(progress) {
+      audio.playObjectiveTick(progress);
+    },
+  };
+
   function updatePlaying(dt) {
     G.elapsed += dt;
     G.timeLeft -= dt;
@@ -2371,6 +2756,11 @@ async function boot() {
         ps.multiKillTimer = 0;
         ps.multiKillCount = 0;
       }
+    }
+    if (ps.suppressHold > 0) {
+      ps.suppressHold = Math.max(0, ps.suppressHold - dt);
+    } else if (ps.suppression > 0) {
+      ps.suppression = Math.max(0, ps.suppression - dt * 0.52);
     }
     ps.damageAge = G.elapsed - ps.lastDamageTime;
     G.damageFlash = Math.max(0, G.damageFlash - dt * 2.25);
@@ -2467,7 +2857,10 @@ async function boot() {
 
     pickups.update(dt, worldTime, player, ps, handlePickup);
     _audioListener.yaw = ps.yaw;
+    barrelHooks.listener = _audioListener;
     grenades.update(dt, combatantsList, _audioListener, handleBlastDamage);
+    if (G.mode !== 'playing') return;
+    world.hazards?.update(dt, barrelHooks);
     if (G.mode !== 'playing') return;
     world.destructibles?.update(dt, world.colliders, {
       effects,
@@ -2478,14 +2871,27 @@ async function boot() {
 
     bots.update(dt);
     if (G.mode !== 'playing') return;
+
+    if (settings.gameMode === 'conquest') {
+      objectives.update(dt, worldTime, combatantsList, camera, objHooks);
+      hud.updateConquest(objectives.getState());
+      const winnerTeam = objectives.getWinner();
+      if (winnerTeam) {
+        endMatch(winnerTeam, 'tickets');
+        return;
+      }
+    }
+
     effects.update(dt, world.colliders, onShellBounce);
     world.update(worldTime, dt, camera);
 
     hud.tick(dt);
     hud.setDamageFlash(G.damageFlash);
+    hud.setSuppression(ps.suppression);
     hud.updateVitals(player, ps, player.alive && player.hp < 100 && ps.damageAge > REGEN_DELAY);
     hud.updateShield(player.alive ? player.spawnShield : 0);
     hud.updateGrenades(ps.grenades, ps.maxGrenades);
+    hud.updateSmokes(ps.smokes, ps.maxSmokes);
     hud.updateWeapon(player, ps, {
       adsAmount: rig.adsAmount,
       sprinting: ps.sprinting,
@@ -2498,6 +2904,9 @@ async function boot() {
     hud.updateRadar(player, ps, bots.bots, world.colliders, worldTime, {
       pickups: pickups.getRadarItems(),
       grenades: grenades.getRadarItems(),
+      objectives: objectives.getRadarObjectives(),
+      barrels: world.hazards ? world.hazards.getRadarItems() : null,
+      smokes: grenades.getRadarSmokes(),
     });
     if (scoreboardOpen) {
       scoreboardAccum += dt;
@@ -2508,6 +2917,7 @@ async function boot() {
     }
     gradePass.uniforms.uTime.value = worldTime;
     gradePass.uniforms.uDamage.value = G.damageFlash;
+    gradePass.uniforms.uSuppress.value = ps.suppression;
   }
 
   function updateMenu(dt) {
@@ -2527,6 +2937,7 @@ async function boot() {
     world.update(worldTime, dt, camera);
     gradePass.uniforms.uTime.value = worldTime;
     gradePass.uniforms.uDamage.value = 0;
+    gradePass.uniforms.uSuppress.value = 0;
   }
 
   function updateEnded(dt) {
@@ -2535,6 +2946,7 @@ async function boot() {
     world.update(worldTime, dt, camera);
     gradePass.uniforms.uTime.value = worldTime;
     gradePass.uniforms.uDamage.value = 0;
+    gradePass.uniforms.uSuppress.value = 0;
   }
 
   /* ----------------------------- Resize / render loop ----------------------------- */
@@ -2668,15 +3080,17 @@ async function boot() {
       getState() {
         return {
           mode: G.mode,
+          gameMode: settings.gameMode,
           elapsed: G.elapsed,
           timeLeft: G.timeLeft,
           difficulty: settings.difficulty,
           settings: { ...settings },
           player: {
-            alive: player.alive, hp: player.hp, armor: player.armor, maxArmor: player.maxArmor,
+            alive: player.alive, hp: player.hp, armor: player.armor, maxArmor: player.maxArmor, team: player.team,
             kills: player.kills, deaths: player.deaths, streak: player.streak,
             bestStreak: player.bestStreak, shots: player.shots, hits: player.hits, headshotKills: player.headshotKills,
             damageDealt: player.damageDealt, spawnShield: player.spawnShield,
+            score: player.score, captures: player.captures, assists: player.assists,
           },
           ps: {
             pos: [ps.pos.x, ps.pos.y, ps.pos.z], yaw: ps.yaw, pitch: ps.pitch, mag: ps.mag, reserve: ps.reserve,
@@ -2684,21 +3098,25 @@ async function boot() {
             sprinting: ps.sprinting, crouching: ps.crouching, onGround: ps.onGround, respawnTimer: ps.respawnTimer,
             recoilPitch: ps.recoilPitch, recoilYaw: ps.recoilYaw, bloom: ps.bloom, fireMode: ps.fireMode,
             weaponId: ps.weaponId, swapTimer: ps.swapTimer, scopeBlend: rig.scopeBlend,
-            grenades: ps.grenades, sliding: ps.slideTimer > 0, multiKill: ps.multiKillCount,
+            grenades: ps.grenades, smokes: ps.smokes, suppression: +ps.suppression.toFixed(3),
+            sliding: ps.slideTimer > 0, multiKill: ps.multiKillCount,
           },
           bots: bots.bots.map((b) => ({
-            name: b.def.name, alive: b.alive, hp: b.hp, kills: b.kills, deaths: b.deaths, state: b.state,
+            name: b.def.name, team: b.team, alive: b.alive, hp: b.hp, kills: b.kills, deaths: b.deaths, state: b.state,
             pos: [b.pos.x, b.pos.y, b.pos.z], target: b.target ? b.target.name : null, spawnShield: b.spawnShield,
             respawnTimer: b.respawnTimer, weaponId: b.weaponId, weaponName: b.weaponName,
+            spottedTimer: +Math.max(0, b.spottedTimer).toFixed(2),
           })),
           pickups: pickups.getState(),
           grenades: grenades.getState(),
           destructibles: world.destructibles ? world.destructibles.getState() : null,
+          hazards: world.hazards ? world.hazards.getState() : null,
+          objectives: objectives.getState(),
           standings: getStandings(),
           audio: audio.getState(),
           fps: G.fps,
           endReason: G.endReason,
-          winner: G.winner ? (G.winner.kind === 'player' ? 'YOU' : G.winner.name) : null,
+          winner: G.winner ? (typeof G.winner === 'string' ? G.winner : (G.winner.kind === 'player' ? 'YOU' : G.winner.name)) : null,
         };
       },
       startMatch,
@@ -2707,9 +3125,19 @@ async function boot() {
       endMatch,
       endMatchByTime,
       enterMenu,
+      setGameMode(mode) {
+        const next = mode === 'conquest' ? 'conquest' : 'ffa';
+        settings.gameMode = next;
+        updateSettingsUI();
+        saveSettings();
+        hud.setGameMode(next);
+        return settings.gameMode;
+      },
       switchWeapon(id, instant = true) { return switchWeapon(id, { instant }); },
       setGraphics(preset) { applyGraphicsPreset(preset, { persist: true }); updateSettingsUI(); return quality.preset; },
       throwGrenade() { return throwPlayerGrenade(); },
+      throwSmoke() { return throwPlayerSmoke(); },
+      spotEnemy() { return spotEnemy(); },
       setFov(v) { return setFovSetting(v); },
       setCrosshair(style, color) {
         if (style && CROSSHAIR_STYLES.has(style)) settings.crosshairStyle = style;
@@ -2723,6 +3151,8 @@ async function boot() {
       getPickups() { return pickups; },
       getGrenades() { return grenades; },
       getDestructibles() { return world.destructibles; },
+      getHazards() { return world.hazards; },
+      getObjectives() { return objectives; },
       getCareer() { return { ...career }; },
       getWeapons() { return WEAPONS; },
       setAim(yaw, pitch) { ps.yaw = yaw; ps.pitch = pitch; resetRecoilState(); },
@@ -2768,6 +3198,8 @@ async function boot() {
           if (code === 'Space') { ps.jumpQueued = true; ps.jumpBuffer = JUMP_BUFFER; }
           if (code === 'KeyC' && player.alive) handleCrouchOrSlide();
           if (code === 'KeyG' && G.mode === 'playing' && player.alive) throwPlayerGrenade();
+          if (code === 'KeyX' && G.mode === 'playing' && player.alive) throwPlayerSmoke();
+          if (code === 'KeyE' && G.mode === 'playing' && player.alive) spotEnemy();
           if (code === 'Tab' && G.mode === 'playing') setScoreboardOpen(true);
           if (code === 'F3') setPerfHudSetting(!settings.showPerf);
           if (code === 'KeyR') startReload();

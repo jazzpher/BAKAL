@@ -182,6 +182,7 @@ export class BotManager {
     this.time = 0;
     this.active = false;
     this.tagsEnabled = false;
+    this.gameMode = 'ffa';
     this.difficultyKey = 'regular';
     this.diff = DIFFICULTY.regular;
     this.bots = [];
@@ -208,7 +209,7 @@ export class BotManager {
         tagEl = document.createElement('div');
         tagEl.className = 'bot-tag';
         tagEl.style.setProperty('--bot-color', def.color);
-        tagEl.innerHTML = `<div class="bot-tag-name"><i class="bot-tag-dot"></i><span>${def.name}</span></div><div class="bot-tag-bar"><div class="bot-tag-fill"></div></div>`;
+        tagEl.innerHTML = `<div class="bot-tag-spot" aria-hidden="true">▼</div><div class="bot-tag-name"><i class="bot-tag-dot"></i><span>${def.name}</span><em class="bot-tag-role"></em></div><div class="bot-tag-bar"><div class="bot-tag-fill"></div></div>`;
         ctx.tagsEl.appendChild(tagEl);
         tagFill = tagEl.querySelector('.bot-tag-fill');
       } else {
@@ -220,9 +221,12 @@ export class BotManager {
         def, index: i, model, tagEl, tagFill,
         weaponId: weapon.id, weaponName: weapon.name, weapon,
         wStats: null, weaponMeta: null,
+        team: null,
+        spottedTimer: 0,
+        spottedBy: null,
         combatant: {
           kind: 'bot', bot: null, name: def.name, color: def.color, hex: def.hex,
-          weaponId: weapon.id, weaponName: weapon.name,
+          weaponId: weapon.id, weaponName: weapon.name, team: null,
         },
         pos: new THREE.Vector3(), yaw: 0, pitch: 0, hp: 100, alive: true, spawnShield: 0,
         respawnTimer: 0, kills: 0, deaths: 0, state: 'idle', target: null, targetVisible: false,
@@ -289,6 +293,75 @@ export class BotManager {
     }
   }
 
+  setGameMode(mode) {
+    const next = mode === 'conquest' ? 'conquest' : 'ffa';
+    this.gameMode = next;
+    for (const bot of this.bots) {
+      const id = bot.def.id;
+      if (next === 'conquest') {
+        const isBlue = id === 'kalaw' || id === 'saber';
+        const team = isBlue ? 'blue' : 'red';
+        const color = isBlue ? '#3eb8ff' : '#ff4236';
+        const hex = isBlue ? 0x3eb8ff : 0xff4236;
+        bot.team = team;
+        bot.combatant.team = team;
+        bot.combatant.color = color;
+        bot.combatant.hex = hex;
+        if (bot.model && bot.model.accent) bot.model.accent.color.setHex(hex);
+        if (bot.tagEl) {
+          bot.tagEl.style.setProperty('--bot-color', color);
+          bot.tagEl.classList.toggle('is-ally', isBlue);
+          bot.tagEl.classList.toggle('is-hostile', !isBlue);
+          const roleEl = bot.tagEl.querySelector && bot.tagEl.querySelector('.bot-tag-role');
+          if (roleEl) roleEl.textContent = isBlue ? 'ALLY' : '';
+        }
+      } else {
+        bot.team = null;
+        bot.combatant.team = null;
+        bot.combatant.color = bot.def.color;
+        bot.combatant.hex = bot.def.hex;
+        if (bot.model && bot.model.accent) bot.model.accent.color.setHex(bot.def.hex);
+        if (bot.tagEl) {
+          bot.tagEl.style.setProperty('--bot-color', bot.def.color);
+          bot.tagEl.classList.remove('is-ally', 'is-hostile');
+          const roleEl = bot.tagEl.querySelector && bot.tagEl.querySelector('.bot-tag-role');
+          if (roleEl) roleEl.textContent = '';
+        }
+      }
+      bot.spottedTimer = 0;
+      bot.spottedBy = null;
+      if (bot.tagEl) bot.tagEl.classList.remove('is-spotted');
+    }
+  }
+
+  isEnemy(a, b) {
+    if (!a || !b || a === b) return false;
+    if (this.gameMode !== 'conquest') return true;
+    const ta = a.team || (a.bot && a.bot.team) || null;
+    const tb = b.team || (b.bot && b.bot.team) || null;
+    if (!ta || !tb) return true;
+    return ta !== tb;
+  }
+
+  spotBot(bot, spotter = null, duration = 7.0) {
+    if (!bot || !bot.alive) return false;
+    bot.spottedTimer = Math.max(bot.spottedTimer, duration);
+    bot.spottedBy = spotter || null;
+    if (bot.tagEl) bot.tagEl.classList.add('is-spotted');
+    if (this.gameMode === 'conquest' && spotter) {
+      for (const other of this.bots) {
+        if (!other.alive || other === bot) continue;
+        if (this.isEnemy(other.combatant, spotter)) continue;
+        if (other.state === 'patrol' || other.state === 'idle') {
+          other.alertPos.copy(bot.pos);
+          other.alertTimer = Math.max(other.alertTimer, 4.2);
+          other.thinkTimer = Math.min(other.thinkTimer, 0.1);
+        }
+      }
+    }
+    return true;
+  }
+
   setActive(active) {
     this.active = active;
     this.tagsEnabled = active;
@@ -301,8 +374,10 @@ export class BotManager {
         bot.alertRepathTimer = 0;
         bot.evadeTimer = 0;
         bot.hasCoverBias = false;
+        bot.spottedTimer = 0;
+        bot.spottedBy = null;
         bot.model.flash.visible = false;
-        bot.tagEl.classList.remove('is-visible');
+        bot.tagEl.classList.remove('is-visible', 'is-spotted');
       }
     }
   }
@@ -327,6 +402,7 @@ export class BotManager {
     for (const bot of this.bots) {
       if (!bot.alive) continue;
       if (shooter && (shooter === bot || shooter === bot.combatant || shooter.bot === bot)) continue;
+      if (shooter && !this.isEnemy(bot.combatant, shooter)) continue;
       if (bot.state !== 'patrol' && bot.state !== 'idle') continue;
       if (bot.target && bot.targetVisible) continue;
       const dx = sx - bot.pos.x;
@@ -369,6 +445,8 @@ export class BotManager {
       bot.lastEvadeFlipTime = -99;
       bot.hasCoverBias = false;
       bot.coverCheckTimer = 0;
+      bot.spottedTimer = 0;
+      bot.spottedBy = null;
       bot.respawnTimer = 0;
       bot.deathT = 0;
       bot.spawnShield = 1.7;
@@ -387,8 +465,8 @@ export class BotManager {
       bot.model.upper.rotation.set(0, 0, 0);
       bot.model.group.visible = true;
       bot.tagFill.style.width = '100%';
-      bot.tagEl.classList.remove('is-visible', 'is-hit', 'is-low');
-      // Spread the squad across spawn points that are not right beside the player
+      bot.tagEl.classList.remove('is-visible', 'is-hit', 'is-low', 'is-spotted');
+      // Spread the squad across spawn points (team-biased in Conquest)
       const pts = this.ctx.world.spawnPoints;
       let best = pts[(i * 2 + 3) % pts.length];
       let bestScore = -Infinity;
@@ -400,7 +478,9 @@ export class BotManager {
           if (used.has(other)) minD = Math.min(minD, Math.hypot(p.x - other.pos.x, p.z - other.pos.z));
         }
         if (used.has(p)) minD -= 12;
-        const score = minD + Math.random() * 2;
+        let score = minD + Math.random() * 2;
+        if (this.gameMode === 'conquest' && bot.team === 'blue' && p.z > 8) score += 16;
+        else if (this.gameMode === 'conquest' && bot.team === 'red' && p.z < -8) score += 16;
         if (score > bestScore) {
           bestScore = score;
           best = p;
@@ -427,6 +507,8 @@ export class BotManager {
   _chooseSpawn(bot) {
     const player = this.ctx.getPlayer();
     const pts = this.ctx.world.spawnPoints;
+    const objState = this.gameMode === 'conquest' && this.ctx.getObjectives ? this.ctx.getObjectives() : null;
+    const ownedFlags = objState && objState.flags ? objState.flags.filter((f) => f.owner === bot.team) : [];
     let best = pts[0];
     let bestScore = -Infinity;
     for (const p of pts) {
@@ -437,7 +519,15 @@ export class BotManager {
         minD = Math.min(minD, Math.hypot(p.x - other.pos.x, p.z - other.pos.z));
       }
       if (!isFinite(minD)) minD = 20;
-      const score = Math.min(minD, 22) + Math.random() * 5;
+      let score = Math.min(minD, 22) + Math.random() * 5;
+      if (this.gameMode === 'conquest' && bot.team) {
+        if (bot.team === 'blue' && p.z > 8) score += 10;
+        else if (bot.team === 'red' && p.z < -8) score += 10;
+        for (const f of ownedFlags) {
+          const fd = Math.hypot(p.x - f.x, p.z - f.z);
+          if (fd < 12) score += 8;
+        }
+      }
       if (score > bestScore) {
         bestScore = score;
         best = p;
@@ -464,6 +554,8 @@ export class BotManager {
     bot.lastEvadeFlipTime = -99;
     bot.hasCoverBias = false;
     bot.coverCheckTimer = 0;
+    bot.spottedTimer = 0;
+    bot.spottedBy = null;
     bot.burstLeft = 0;
     bot.burstCooldown = rand(0.25, 0.8);
     bot.reactionTimer = 0;
@@ -484,7 +576,7 @@ export class BotManager {
     bot.model.group.visible = true;
     bot.model.flash.visible = false;
     bot.tagFill.style.width = '100%';
-    bot.tagEl.classList.remove('is-hit', 'is-low');
+    bot.tagEl.classList.remove('is-hit', 'is-low', 'is-spotted');
     this._applyTransform(bot);
     if (this.ctx.onBotRespawn) this.ctx.onBotRespawn(bot);
   }
@@ -493,7 +585,7 @@ export class BotManager {
    * Apply damage from any source. Returns { hit, killed, hp }.
    * attacker is a combatant ({ kind: 'player' }) or { kind: 'bot', bot }.
    */
-  damageBot(bot, amount, attacker = null, { headshot = false, hitDir = null, weaponName = null } = {}) {
+  damageBot(bot, amount, attacker = null, { headshot = false, hitDir = null, weaponName = null, grenade = false, explosiveBarrel = false } = {}) {
     if (!bot.alive) return { hit: false, killed: false, hp: 0 };
     if (bot.spawnShield > 0) return { hit: false, killed: false, hp: bot.hp, shielded: true };
     bot.hp = Math.max(0, bot.hp - amount);
@@ -568,7 +660,7 @@ export class BotManager {
       bot.model.flash.visible = false;
       bot.tagEl.classList.remove('is-visible', 'is-hit');
       const resolvedWeaponName = weaponName || (attacker && attacker.weaponName) || null;
-      if (this.ctx.onBotDeath) this.ctx.onBotDeath(bot, attacker, { headshot, weaponName: resolvedWeaponName });
+      if (this.ctx.onBotDeath) this.ctx.onBotDeath(bot, attacker, { headshot, weaponName: resolvedWeaponName, grenade: !!grenade, explosiveBarrel: !!explosiveBarrel });
       return { hit: true, killed: true, hp: 0 };
     }
     return { hit: true, killed: false, hp: bot.hp };
@@ -632,9 +724,9 @@ export class BotManager {
     _eye.set(bot.pos.x, bot.pos.y + 1.55, bot.pos.z);
     const player = this.ctx.getPlayer();
     const candidates = [];
-    if (player && player.alive && player.spawnShield <= 0) candidates.push(player);
+    if (player && player.alive && player.spawnShield <= 0 && this.isEnemy(bot.combatant, player)) candidates.push(player);
     for (const other of this.bots) {
-      if (other !== bot && other.alive && other.spawnShield <= 0) candidates.push(other.combatant);
+      if (other !== bot && other.alive && other.spawnShield <= 0 && this.isEnemy(bot.combatant, other.combatant)) candidates.push(other.combatant);
     }
     if (candidates.length === 0) {
       bot.targetVisible = false;
@@ -646,7 +738,8 @@ export class BotManager {
     let bestScore = Infinity;
     let bestAim = null;
     const recent =
-      bot.lastAttacker && isAlive(bot.lastAttacker) && !isShielded(bot.lastAttacker) && this.time - bot.lastAttackedTime < 4.5
+      bot.lastAttacker && isAlive(bot.lastAttacker) && !isShielded(bot.lastAttacker) &&
+      this.isEnemy(bot.combatant, bot.lastAttacker) && this.time - bot.lastAttackedTime < 4.5
         ? bot.lastAttacker
         : null;
 
@@ -658,12 +751,14 @@ export class BotManager {
       const dist = Math.hypot(dx, dy, dz);
       if (dist > maxPercept) continue;
       if (!hasLineOfSight(_eye, _aim, this.colliders)) continue;
+      if (this.ctx.isBlockedBySmoke && this.ctx.isBlockedBySmoke(_eye, _aim)) continue;
       let score = dist * 0.55 + Math.random() * 3.5;
       if (bot.weaponId === 'sniper' && dist > 14) score -= 2.0;
       else if ((bot.weaponId === 'shotgun' || bot.weaponId === 'mp5') && dist < 14) score -= 3.0;
+      if (cand.kind === 'bot' && cand.bot && cand.bot.spottedTimer > 0) score -= 4.0;
       if (bot.target === cand) score -= 5.5;
       if (recent === cand) score -= 11;
-      if (cand.kind === 'player') score -= 2.2; // a little heat on the human keeps the yard lively
+      if (cand.kind === 'player') score -= 2.2;
       if (score < bestScore) {
         bestScore = score;
         best = cand;
@@ -708,13 +803,46 @@ export class BotManager {
     bot.repathTimer = rand(0.9, 1.5);
   }
 
-  /** Patrol target: often drift toward the sound of other fighters so the yard stays busy. */
+  /** Patrol target: in Conquest prioritize unowned/contested/enemy flags; otherwise drift toward active fights. */
   _pickPatrolPoint(bot) {
+    if (this.gameMode === 'conquest' && bot.team && this.ctx.getObjectives) {
+      const obj = this.ctx.getObjectives();
+      if (obj && obj.enabled && obj.flags && obj.flags.length) {
+        let bestFlag = null;
+        let bestScore = Infinity;
+        for (const f of obj.flags) {
+          const d = Math.hypot(f.x - bot.pos.x, f.z - bot.pos.z);
+          let score = d * 0.65 + Math.random() * 6.0;
+          if (f.owner !== bot.team) score -= 18;
+          if (f.contested) score -= 10;
+          if (f.owner && f.owner !== bot.team) score -= 6;
+          if (bot.weaponId === 'mp5' || bot.weaponId === 'shotgun') {
+            if (f.contested) score -= 5;
+          } else if (bot.weaponId === 'sniper' && f.owner === bot.team) {
+            score -= 6;
+          }
+          if (score < bestScore) {
+            bestScore = score;
+            bestFlag = f;
+          }
+        }
+        if (bestFlag) {
+          const ang = rand(0, Math.PI * 2);
+          const r = bot.weaponId === 'sniper' ? rand(2.5, 6.0) : rand(0.6, 3.2);
+          const wx = clamp(bestFlag.x + Math.cos(ang) * r, -28.5, 28.5);
+          const wz = clamp(bestFlag.z + Math.sin(ang) * r, -28.5, 28.5);
+          const [ix, iz] = this.nav.cellOf(wx, wz);
+          const cell = this.nav.nearestWalkable(ix, iz, 5);
+          if (cell) return this.nav.center(cell[0], cell[1]);
+        }
+      }
+    }
+
     const pool = [];
     const player = this.ctx.getPlayer();
-    if (player && player.alive) pool.push({ x: player.x, z: player.z });
+    if (player && player.alive && this.isEnemy(bot.combatant, player)) pool.push({ x: player.x, z: player.z });
     for (const other of this.bots) {
-      if (other !== bot && other.alive) pool.push({ x: other.pos.x, z: other.pos.z });
+      if (other !== bot && other.alive && this.isEnemy(bot.combatant, other.combatant)) pool.push({ x: other.pos.x, z: other.pos.z });
     }
     if (pool.length > 0 && Math.random() < 0.62) {
       const t = pool[Math.floor(Math.random() * pool.length)];
@@ -798,12 +926,20 @@ export class BotManager {
     for (const bot of this.bots) {
       const el = bot.tagEl;
       if (!bot.alive) {
-        el.classList.remove('is-visible');
+        el.classList.remove('is-visible', 'is-spotted');
         continue;
       }
+      if (bot.spottedTimer > 0) {
+        bot.spottedTimer = Math.max(0, bot.spottedTimer - dt);
+        if (bot.spottedTimer <= 0) bot.spottedBy = null;
+      }
+      const isSpotted = bot.spottedTimer > 0;
+      el.classList.toggle('is-spotted', isSpotted);
+      const isAlly = this.gameMode === 'conquest' && bot.team === 'blue';
+
       _head.set(bot.pos.x, bot.pos.y + 2.03, bot.pos.z);
       const dist = _origin.distanceTo(_head);
-      if (dist > 46) {
+      if (dist > (isAlly ? 48 : 46)) {
         el.classList.remove('is-visible');
         continue;
       }
@@ -812,14 +948,17 @@ export class BotManager {
         el.classList.remove('is-visible');
         continue;
       }
-      bot.tagLosTimer -= dt;
-      if (bot.tagLosTimer <= 0) {
-        bot.tagLosTimer = 0.06;
-        bot.tagHasLos = hasLineOfSight(_origin, _head, this.colliders);
-      }
-      if (!bot.tagHasLos) {
-        el.classList.remove('is-visible');
-        continue;
+      if (!isAlly && !isSpotted) {
+        bot.tagLosTimer -= dt;
+        if (bot.tagLosTimer <= 0) {
+          bot.tagLosTimer = 0.06;
+          const smokeBlocked = this.ctx.isBlockedBySmoke && this.ctx.isBlockedBySmoke(_origin, _head);
+          bot.tagHasLos = !smokeBlocked && hasLineOfSight(_origin, _head, this.colliders);
+        }
+        if (!bot.tagHasLos) {
+          el.classList.remove('is-visible');
+          continue;
+        }
       }
       const px = (_proj.x * 0.5 + 0.5) * w;
       const py = (-_proj.y * 0.5 + 0.5) * h;
@@ -879,7 +1018,7 @@ export class BotManager {
       }
 
       // Target validation + periodic perception
-      if (bot.target && !isAlive(bot.target)) {
+      if (bot.target && (!isAlive(bot.target) || !this.isEnemy(bot.combatant, bot.target))) {
         bot.target = null;
         bot.targetVisible = false;
         bot.burstLeft = 0;
@@ -1036,9 +1175,24 @@ export class BotManager {
           bot.path = [];
         }
       } else {
-        // Patrol from cover to cover, or pivot to investigate nearby gunfire alerts
+        // Patrol from cover to cover, hold unowned Conquest flags, or investigate nearby gunfire alerts
         bot.state = 'patrol';
-        if (bot.alertTimer > 0) {
+        let holdingObjective = false;
+        if (this.gameMode === 'conquest' && bot.team && this.ctx.getObjectives) {
+          const obj = this.ctx.getObjectives();
+          if (obj && obj.enabled && obj.flags) {
+            for (const f of obj.flags) {
+              if ((f.owner !== bot.team || f.contested) && Math.hypot(f.x - bot.pos.x, f.z - bot.pos.z) < 4.0) {
+                holdingObjective = true;
+                faceX = Math.sin(this.time * 0.9 + bot.seed);
+                faceZ = Math.cos(this.time * 0.9 + bot.seed);
+                break;
+              }
+            }
+          }
+        }
+
+        if (!holdingObjective && bot.alertTimer > 0) {
           const adx = bot.alertPos.x - bot.pos.x;
           const adz = bot.alertPos.z - bot.pos.z;
           const adist = Math.hypot(adx, adz);
@@ -1061,7 +1215,7 @@ export class BotManager {
               faceZ = adz;
             }
           }
-        } else {
+        } else if (!holdingObjective) {
           if (bot.patrolPause > 0) {
             bot.patrolPause -= dt;
           } else if (!bot.path || bot.pathIdx >= bot.path.length) {

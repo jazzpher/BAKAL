@@ -15,6 +15,7 @@ const escHtml = (s) =>
 
 const RIFLE_ICON = `<svg viewBox="0 0 34 14" aria-hidden="true"><path d="M1 6.2h7.6l2.2-2.1h10.4l2.3 2.1h8.2v2.1h-6.6l-1.2 2.2h-3.2l-1.1-2.2h-4.3l-2 5.3h-3.2l1.9-5.3H1V6.2Z" fill="currentColor"/></svg>`;
 const GRENADE_ICON = `<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M7 2h4v2h1.6l1 1.4-1.2.9-.7-.9H11v1.1A5.2 5.2 0 0 1 14 11.2 5 5 0 1 1 4 11.2 5.2 5.2 0 0 1 7 6.5V2Zm2 6.2a3.1 3.1 0 1 0 0 6.2 3.1 3.1 0 0 0 0-6.2Z" fill="currentColor"/></svg>`;
+const BARREL_ICON = `<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 2h9v1.8H13v2.5h.6v1.4H13v2.6h.6v1.4H13v2.5h.5V16h-9v-1.8H5v-2.5h-.6v-1.4H5V7.7h-.6V6.3H5V3.8h-.5V2Zm1.8 5.2v3.6h5.4V7.2H6.3Z" fill="currentColor"/></svg>`;
 const STREAK_WORDS = ['', '', '', 'KILLING SPREE', 'RAMPAGE', 'UNSTOPPABLE', 'BAKAL NA BAKAL'];
 
 const CROSSHAIR_STYLES = new Set(['default', 'dot', 'cross']);
@@ -53,8 +54,13 @@ export class HUD {
     this.armorBar = $('armor-bar');
     this.armorValue = $('armor-value');
     this.streakValue = $('streak-value');
+    this.matchChip = $('match-chip');
+    this.timerLeftLabel = $('timer-left-label');
+    this.timerLeftValue = $('timer-left-value');
+    this.timerRightLabel = $('timer-right-label');
     this.timer = $('timer');
     this.leaderName = $('leader-name');
+    this.lbPanelTag = $('lb-panel-tag');
     this.leaderboardRows = $('leaderboard-rows');
     this.killfeed = $('killfeed');
     this.damageIndicators = $('damage-indicators');
@@ -70,6 +76,22 @@ export class HUD {
     this.perfMs = $('perf-ms');
     this.perfCalls = $('perf-calls');
     this.perfPreset = $('perf-preset');
+    this.conquestBar = $('conquest-bar');
+    this.cqBlueTickets = $('cq-blue-tickets');
+    this.cqRedTickets = $('cq-red-tickets');
+    this.cqBlueFill = $('cq-blue-fill');
+    this.cqRedFill = $('cq-red-fill');
+    this.cqFlags = {
+      A: $('cq-flag-A'),
+      B: $('cq-flag-B'),
+      C: $('cq-flag-C'),
+    };
+    this.captureBar = $('capture-bar');
+    this.capSector = $('cap-sector');
+    this.capStatus = $('cap-status');
+    this.capFill = $('cap-fill');
+    this.scoreFeed = $('score-feed');
+    this.suppressionFx = $('suppression-fx');
     this.weaponMode = $('weapon-mode-text');
     this.hudCaliber = $('hud-caliber');
     this.hudRpm = $('hud-rpm');
@@ -78,6 +100,8 @@ export class HUD {
     this.weaponSlots = Array.from(document.querySelectorAll('#weapon-slots .slot-chip'));
     this.grenadeChip = $('grenade-chip');
     this.grenadeCount = $('grenade-count');
+    this.smokeChip = $('smoke-chip');
+    this.smokeCount = $('smoke-count');
     this.scopeOverlay = $('scope-overlay');
     this.ammoMag = $('ammo-mag');
     this.ammoReserve = $('ammo-reserve');
@@ -88,12 +112,16 @@ export class HUD {
     this.scoreboard = $('scoreboard');
     this.scoreboardRows = $('scoreboard-rows');
     this.scoreboardFooter = $('scoreboard-footer');
+    this.sbMeta = $('sb-meta');
     this.respawnOverlay = $('respawn-overlay');
     this.respawnKiller = $('respawn-killer');
     this.respawnCount = $('respawn-count');
     this.respawnProgress = $('respawn-progress');
     this.respawnTip = $('respawn-tip');
     this.matchStart = $('match-start');
+    this.matchStartKicker = $('match-start-kicker');
+    this.matchStartTitle = $('match-start-title');
+    this.matchStartSub = $('match-start-sub');
     this.damageFlash = $('damage-flash');
     this.lowHealth = $('low-health');
     this.end = $('end');
@@ -109,9 +137,11 @@ export class HUD {
     this.loading = $('loading');
 
     this._cache = {};
+    this._gameMode = 'ffa';
     this._lastArmor = null;
     this._armorFlashTimer = null;
     this._grenadePulseTimer = null;
+    this._smokePulseTimer = null;
     this._toastTimer = null;
     this._hintTimer = null;
     this._startTimer = null;
@@ -232,12 +262,17 @@ export class HUD {
     this.hidePickupToast();
     this.setScoreboardVisible(false);
     this.spawnShield.classList.add('is-hidden');
+    if (this.captureBar) this.captureBar.classList.add('is-hidden');
+    if (this.scoreFeed) this.scoreFeed.replaceChildren();
+    if (this.suppressionFx) this.suppressionFx.style.opacity = '0';
     clearTimeout(this._armorFlashTimer);
     clearTimeout(this._grenadePulseTimer);
+    clearTimeout(this._smokePulseTimer);
     if (this.armorRow) this.armorRow.classList.remove('is-hit', 'is-break', 'has-armor');
     if (this.armorBar) this.armorBar.style.width = '0%';
     if (this.armorValue) this.armorValue.textContent = '0';
     if (this.grenadeChip) this.grenadeChip.classList.remove('is-pulse', 'is-empty');
+    if (this.smokeChip) this.smokeChip.classList.remove('is-pulse', 'is-empty');
     this._lastArmor = null;
     this._cache = {};
     this._radarTime = -1;
@@ -455,6 +490,123 @@ export class HUD {
         }
       }
     }
+  }
+
+  updateSmokes(count, max = 2) {
+    const c = Math.max(0, Math.floor(Number(count) || 0));
+    const m = Math.max(1, Math.floor(Number(max) || 2));
+    if (this._cache.smokes !== c) {
+      const prev = this._cache.smokes;
+      this._cache.smokes = c;
+      if (this.smokeCount) this.smokeCount.textContent = String(c);
+      if (this.smokeChip) {
+        this.smokeChip.classList.toggle('is-empty', c <= 0);
+        this.smokeChip.dataset.max = String(m);
+        if (prev !== undefined) {
+          clearTimeout(this._smokePulseTimer);
+          this.smokeChip.classList.remove('is-pulse');
+          void this.smokeChip.offsetWidth;
+          this.smokeChip.classList.add('is-pulse');
+          this._smokePulseTimer = setTimeout(() => this.smokeChip.classList.remove('is-pulse'), 300);
+        }
+      }
+    }
+  }
+
+  setGameMode(mode) {
+    const isCq = mode === 'conquest';
+    this._gameMode = isCq ? 'conquest' : 'ffa';
+    if (this.conquestBar) this.conquestBar.classList.toggle('is-hidden', !isCq);
+    if (this.captureBar && !isCq) this.captureBar.classList.add('is-hidden');
+    if (this.matchChip) {
+      this.matchChip.innerHTML = isCq
+        ? '<span class="chip-dot"></span> CONQUEST <i>//</i> 3-FLAG SECTOR CONTROL'
+        : '<span class="chip-dot"></span> FREE-FOR-ALL <i>//</i> SOLO DEATHMATCH';
+    }
+    if (this.timerLeftLabel) this.timerLeftLabel.textContent = isCq ? 'TICKETS' : 'FIRST TO';
+    if (this.timerLeftValue) this.timerLeftValue.textContent = isCq ? '150' : '20';
+    if (this.timerRightLabel) this.timerRightLabel.textContent = isCq ? 'TEAM' : 'LEADER';
+    if (this.lbPanelTag) this.lbPanelTag.textContent = isCq ? 'CQ // 3v4' : 'FFA // 07';
+    if (this.sbMeta) this.sbMeta.textContent = isCq ? 'CONQUEST // 3-FLAG TICKET BATTLE' : 'FFA // FIRST TO 20';
+    if (this.matchStartKicker) this.matchStartKicker.textContent = isCq ? 'BAKAL WORKS // CONQUEST 3-FLAG' : 'BAKAL WORKS // FOUNDRY YARD';
+    if (this.matchStartTitle) this.matchStartTitle.textContent = isCq ? 'CAPTURE & HOLD SECTORS.' : 'NO ALLIES. NO MERCY.';
+    if (this.matchStartSub) this.matchStartSub.textContent = isCq ? 'BLEED RED TICKETS TO ZERO TO WIN' : 'FIRST TO 20 ELIMINATIONS WINS';
+  }
+
+  updateConquest(objState) {
+    if (!objState || !objState.enabled) {
+      if (this.conquestBar) this.conquestBar.classList.add('is-hidden');
+      if (this.captureBar) this.captureBar.classList.add('is-hidden');
+      return;
+    }
+    if (this.conquestBar) this.conquestBar.classList.remove('is-hidden');
+    const startT = Math.max(1, Number(objState.startTickets) || 150);
+    const blue = Math.max(0, Math.ceil(Number(objState.blueTickets) || 0));
+    const red = Math.max(0, Math.ceil(Number(objState.redTickets) || 0));
+    if (this._cache.cqBlue !== blue) {
+      this._cache.cqBlue = blue;
+      if (this.cqBlueTickets) this.cqBlueTickets.textContent = String(blue);
+      if (this.cqBlueFill) this.cqBlueFill.style.width = `${clamp((blue / startT) * 100, 0, 100)}%`;
+    }
+    if (this._cache.cqRed !== red) {
+      this._cache.cqRed = red;
+      if (this.cqRedTickets) this.cqRedTickets.textContent = String(red);
+      if (this.cqRedFill) this.cqRedFill.style.width = `${clamp((red / startT) * 100, 0, 100)}%`;
+    }
+    if (objState.flags) {
+      for (const f of objState.flags) {
+        const el = this.cqFlags[f.id];
+        if (!el) continue;
+        el.classList.toggle('is-blue', f.owner === 'blue');
+        el.classList.toggle('is-red', f.owner === 'red');
+        el.classList.toggle('is-contested', !!f.contested);
+      }
+    }
+    const cap = objState.activeCapture;
+    if (this.captureBar) {
+      if (!cap) {
+        this.captureBar.classList.add('is-hidden');
+      } else {
+        this.captureBar.classList.remove('is-hidden');
+        this.captureBar.classList.toggle('is-contested', !!cap.contested);
+        this.captureBar.classList.toggle('is-red', !cap.contested && cap.progress < 0);
+        if (this.capSector) this.capSector.textContent = cap.id;
+        if (this.capStatus) {
+          this.capStatus.textContent = cap.contested
+            ? `CONTESTED // ${cap.name}`
+            : cap.owner === 'blue' && cap.progress >= 1
+              ? `SECURED // ${cap.name}`
+              : cap.progress >= 0
+                ? `CAPTURING // ${cap.name}`
+                : `NEUTRALIZING // ${cap.name}`;
+        }
+        if (this.capFill) {
+          this.capFill.style.width = `${clamp(Math.abs(cap.progress) * 100, 0, 100)}%`;
+        }
+      }
+    }
+  }
+
+  setSuppression(level = 0) {
+    if (!this.suppressionFx) return;
+    const v = clamp(Number(level) || 0, 0, 1);
+    const s = v > 0.01 ? v.toFixed(2) : '0';
+    if (this._cache.supp !== s) {
+      this._cache.supp = s;
+      this.suppressionFx.style.opacity = s;
+    }
+  }
+
+  pushScoreEvent(points, label, tone = 'amber') {
+    if (!this.scoreFeed) return;
+    const row = document.createElement('div');
+    row.className = `sf-row${tone === 'blue' ? ' is-blue' : tone === 'danger' ? ' is-danger' : ''}`;
+    const p = Number(points) || 0;
+    row.innerHTML = `<span>${escHtml(label)}</span><b>+${p}</b>`;
+    this.scoreFeed.prepend(row);
+    while (this.scoreFeed.children.length > 4) this.scoreFeed.lastElementChild.remove();
+    setTimeout(() => row.isConnected && row.classList.add('is-fade'), 1850);
+    setTimeout(() => row.isConnected && row.remove(), 2200);
   }
 
   /* ----------------------------- Per-frame HUD ----------------------------- */
@@ -717,9 +869,11 @@ export class HUD {
     if (victim) item.style.setProperty('--v', victim.color);
     const kName = killer ? (kIsYou ? 'YOU' : escHtml(killer.name)) : 'THE YARD';
     const vName = victim ? (vIsYou ? 'YOU' : escHtml(victim.name)) : '—';
-    const gunLabel = info.headshot ? 'HEADSHOT' : escHtml(info.weaponName || 'KALASAG-47');
     const isGrenade = !!(info.grenade || info.weaponId === 'grenade' || /frag|grenade/i.test(info.weaponName || ''));
-    item.innerHTML = `<span class="feed-killer">${kName}</span><span class="feed-icon">${isGrenade ? GRENADE_ICON : RIFLE_ICON}</span><span class="feed-victim">${vName}</span><span class="feed-gun">${gunLabel}</span>`;
+    const isBarrel = !!(info.explosiveBarrel || /barrel/i.test(info.weaponName || ''));
+    const gunLabel = info.headshot ? 'HEADSHOT' : isBarrel ? 'FUEL BARREL' : escHtml(info.weaponName || 'KALASAG-47');
+    const iconSvg = isBarrel ? BARREL_ICON : isGrenade ? GRENADE_ICON : RIFLE_ICON;
+    item.innerHTML = `<span class="feed-killer">${kName}</span><span class="feed-icon">${iconSvg}</span><span class="feed-victim">${vName}</span><span class="feed-gun">${gunLabel}</span>`;
     this.killfeed.appendChild(item);
     while (this.killfeed.children.length > 5) this.killfeed.firstElementChild.remove();
     setTimeout(() => item.isConnected && item.classList.add('is-fade'), 6000);
@@ -956,6 +1110,99 @@ export class HUD {
     }
     ctx.restore();
 
+    // Conquest objective zones (A/B/C sectors)
+    const objectives = extras && extras.objectives;
+    if (objectives && objectives.length) {
+      for (let i = 0; i < objectives.length; i++) {
+        const f = objectives[i];
+        const dx = f.x - px;
+        const dz = f.z - pz;
+        const bx = C + (dx * cs - dz * sn) * scale;
+        const by = C + (dx * sn + dz * cs) * scale;
+        const rad = (f.radius || 5.0) * scale;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(bx, by, rad, 0, Math.PI * 2);
+        const fill = f.contested
+          ? 'rgba(255, 179, 71, 0.22)'
+          : f.owner === 'blue'
+            ? 'rgba(62, 184, 255, 0.18)'
+            : f.owner === 'red'
+              ? 'rgba(255, 66, 54, 0.18)'
+              : 'rgba(216, 197, 158, 0.12)';
+        const stroke = f.contested
+          ? 'rgba(255, 198, 102, 0.85)'
+          : f.owner === 'blue'
+            ? 'rgba(92, 196, 255, 0.78)'
+            : f.owner === 'red'
+              ? 'rgba(255, 93, 82, 0.78)'
+              : 'rgba(216, 197, 158, 0.55)';
+        ctx.fillStyle = fill;
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.4;
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.font = 'bold 9px "IBM Plex Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = stroke;
+        ctx.fillText(f.id, bx, by);
+        ctx.restore();
+      }
+    }
+
+    // Active smoke screens
+    const smokes = extras && extras.smokes;
+    if (smokes && smokes.length) {
+      for (let i = 0; i < smokes.length; i++) {
+        const s = smokes[i];
+        const dx = s.x - px;
+        const dz = s.z - pz;
+        const bx = C + (dx * cs - dz * sn) * scale;
+        const by = C + (dx * sn + dz * cs) * scale;
+        const sr = Math.max(4, (s.radius || 4.6) * scale);
+        ctx.globalAlpha = clamp((s.alpha || 0.8) * 0.45, 0.08, 0.48);
+        ctx.beginPath();
+        ctx.arc(bx, by, sr, 0, Math.PI * 2);
+        ctx.fillStyle = '#bccad6';
+        ctx.fill();
+        ctx.strokeStyle = '#e2ebf2';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // Explosive red hazard fuel barrels
+    const barrels = extras && extras.barrels;
+    if (barrels && barrels.length) {
+      for (let i = 0; i < barrels.length; i++) {
+        const b = barrels[i];
+        const dx = b.x - px;
+        const dz = b.z - pz;
+        const dist = Math.hypot(dx, dz);
+        if (dist * scale > R - 4) continue;
+        const bx = C + (dx * cs - dz * sn) * scale;
+        const by = C + (dx * sn + dz * cs) * scale;
+        if (b.ignited) {
+          const p = 0.5 + 0.5 * Math.sin(time * 24 + i);
+          ctx.strokeStyle = '#ffbb42';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(bx, by, 4 + p * 2.5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.arc(bx, by, 2.3, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff3b28';
+        ctx.strokeStyle = '#180c08';
+        ctx.lineWidth = 0.9;
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
     // Tactical pickups (medkits, armor vests, ammo crates, kill-drops)
     const pickups = extras && extras.pickups;
     if (pickups && pickups.length) {
@@ -1034,7 +1281,7 @@ export class HUD {
       }
     }
 
-    // Bot blips (cheap translucent halo instead of expensive shadowBlur)
+    // Bot blips (team-colored in Conquest, pulsing diamond halo when spotted)
     for (let i = 0; i < bots.length; i++) {
       const bot = bots[i];
       if (!bot.alive) continue;
@@ -1052,10 +1299,25 @@ export class HUD {
       }
       const bx = C + sx;
       const by = C + sy;
+      const blipCol = (bot.combatant && bot.combatant.color) || bot.def.color;
+      if (bot.spottedTimer > 0) {
+        const sp = 0.5 + 0.5 * Math.sin(time * 14 + i);
+        const dr = 6.6 + sp * 2.2;
+        ctx.globalAlpha = alpha * (0.65 + sp * 0.35);
+        ctx.strokeStyle = '#ff4236';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(bx, by - dr);
+        ctx.lineTo(bx + dr, by);
+        ctx.lineTo(bx, by + dr);
+        ctx.lineTo(bx - dr, by);
+        ctx.closePath();
+        ctx.stroke();
+      }
       ctx.globalAlpha = alpha * 0.32;
       ctx.beginPath();
       ctx.arc(bx, by, 7.2, 0, Math.PI * 2);
-      ctx.fillStyle = bot.def.color;
+      ctx.fillStyle = blipCol;
       ctx.fill();
       ctx.globalAlpha = alpha;
       ctx.beginPath();
@@ -1064,7 +1326,7 @@ export class HUD {
       ctx.fill();
       ctx.beginPath();
       ctx.arc(bx, by, 3.4, 0, Math.PI * 2);
-      ctx.fillStyle = bot.def.color;
+      ctx.fillStyle = blipCol;
       ctx.fill();
       if (bot.spawnShield > 0) {
         ctx.strokeStyle = 'rgba(130,225,255,0.9)';
