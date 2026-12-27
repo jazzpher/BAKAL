@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createSky, createSkyline } from './world/atmosphere.js';
 import { createArenaShell } from './world/structures.js';
-import { addContainer, addCrateStack, addBarrier } from './world/props.js';
+import { addContainer, addBarrier } from './world/props.js';
+import { createCatwalks } from './world/catwalks.js';
 import { addDrum, addLampPost, addFurnace, addGroundGlow } from './world/machines.js';
+import { DestructibleManager } from './destructibles.js';
 import { raycastWorld, isCircleFree } from './physics.js';
 import { mulberry32 } from './textures.js';
 import { mergeRigidMeshes, mergeTintedRigidMeshes } from './bake.js';
@@ -309,8 +311,20 @@ export function createWorld(scene, renderer, textures) {
   scene.add(warmFill);
 
   createArenaShell(ctx);
+  const catwalks = createCatwalks(ctx);
 
   /* ----------------------------- Cover and landmarks ----------------------------- */
+  const crateDefs = [];
+  let nextStackId = 1;
+  const registerCrateStack = (x, z, sizes, rotY = 0, baseY = 0) => {
+    const stackId = nextStackId++;
+    let y = baseY;
+    for (let i = 0; i < sizes.length; i++) {
+      const size = sizes[i];
+      crateDefs.push({ x, z, size, rotY: rotY + (i % 2 ? 0.06 : -0.035), baseY: y, stackId, tier: i });
+      y += size;
+    }
+  };
 
   addContainer(ctx, -17.0, -15.2, 0, 'teal', 2, 'rust');
   addContainer(ctx, 14.5, -15.6, 0, 'rust');
@@ -322,19 +336,23 @@ export function createWorld(scene, renderer, textures) {
   addContainer(ctx, -7.6, -3.0, Math.PI / 2, 'gray');
   addContainer(ctx, 6.9, 4.1, 0, 'teal');
 
-  addCrateStack(ctx, -12.4, -6.8, [1.25, 1.05], 0.12);
-  addCrateStack(ctx, -21.2, -9.2, [1.1], -0.18);
-  addCrateStack(ctx, 8.4, -11.3, [1.2, 0.95], 0.1);
-  addCrateStack(ctx, 21.3, -16.8, [1.15, 1.15], -0.08);
-  addCrateStack(ctx, -6.1, -19.0, [1.2, 1.0], 0.2);
-  addCrateStack(ctx, 21.0, 2.2, [1.25], 0.16);
-  addCrateStack(ctx, -21.8, 18.1, [1.2, 1.0], -0.12);
-  addCrateStack(ctx, -3.4, 21.2, [1.15, 0.9], 0.08);
-  addCrateStack(ctx, 18.2, 20.6, [1.25, 1.1], -0.14);
-  addCrateStack(ctx, 3.6, -21.8, [1.2], 0.22);
-  addCrateStack(ctx, -18.2, -1.0, [1.05], -0.2);
-  addCrateStack(ctx, 22.8, -8.8, [1.1], 0.1);
-  addCrateStack(ctx, 4.2, 22.4, [1.1, 1.1], 0.06);
+  registerCrateStack(-12.4, -6.8, [1.25, 1.05], 0.12);
+  registerCrateStack(-21.2, -9.2, [1.1], -0.18);
+  registerCrateStack(8.4, -11.3, [1.2, 0.95], 0.1);
+  registerCrateStack(21.3, -16.8, [1.15, 1.15], -0.08);
+  registerCrateStack(-6.1, -19.0, [1.2, 1.0], 0.2);
+  registerCrateStack(21.0, 2.2, [1.25], 0.16);
+  registerCrateStack(-21.8, 18.1, [1.2, 1.0], -0.12);
+  registerCrateStack(-3.4, 21.2, [1.15, 0.9], 0.08);
+  registerCrateStack(18.2, 20.6, [1.25, 1.1], -0.14);
+  registerCrateStack(3.6, -21.8, [1.2], 0.22);
+  registerCrateStack(-18.2, -1.0, [1.05], -0.2);
+  registerCrateStack(22.8, -8.8, [1.1], 0.1);
+  registerCrateStack(4.2, 22.4, [1.1, 1.1], 0.06);
+  // Tactical high-ground destructible crates on the 3 elevated catwalks
+  registerCrateStack(0, -28.4, [1.0], 0.04, catwalks.deckTop);
+  registerCrateStack(-28.3, 1.5, [1.0], 0.08, catwalks.deckTop);
+  registerCrateStack(28.3, -1.5, [1.0], -0.06, catwalks.deckTop);
 
   addBarrier(ctx, -3.8, -9.6, true);
   addBarrier(ctx, 5.6, -8.8, true);
@@ -477,6 +495,8 @@ export function createWorld(scene, renderer, textures) {
   dust.frustumCulled = false;
   scene.add(dust);
 
+  const destructibles = new DestructibleManager(scene, textures, colliders, crateDefs);
+
   /* ----------------------------- Spawn points ----------------------------- */
   const rawSpawns = [
     [0, 26.6],
@@ -544,10 +564,10 @@ export function createWorld(scene, renderer, textures) {
   // materials such as the puddles and polished steel keep the physical shader.
   cheapenMaterials(scene, (m) => !m.transparent && (m.metalness || 0) >= 0.86);
 
-  // Batch static arena, skyline, and furnace meshes by material. Only live
+  // Batch static arena, skyline, catwalks, and furnace meshes by material. Only live
   // animated meshes (molten disk, beacons marked noBake, sprites, sparks, sky
   // dome, floating dust) stay unmerged.
-  const bakeSkip = new Set([sky.sky, sky.moon, sky.moonHalo, dust]);
+  const bakeSkip = new Set([sky.sky, sky.moon, sky.moonHalo, dust, destructibles.woodMesh, destructibles.strapMesh, destructibles.plankMesh]);
   mergeRigidMeshes(scene, bakeSkip);
   mergeTintedRigidMeshes(scene, bakeSkip);
 
@@ -586,6 +606,8 @@ export function createWorld(scene, renderer, textures) {
   return {
     colliders,
     spawnPoints,
+    destructibles,
+    catwalks,
     update,
     setQualityPreset,
     raycastWorld: (origin, dir, maxDist = 140) => raycastWorld(origin, dir, colliders, maxDist),

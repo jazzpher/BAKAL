@@ -586,7 +586,7 @@ export class BotManager {
 
     for (let i = 0; i < this.colliders.length; i++) {
       const c = this.colliders[i];
-      if (c.bulletIgnore || c.maxY < 1.1) continue;
+      if (c.disabled || c.bulletIgnore || c.maxY < 1.1 || c.minY >= 1.95) continue;
       const w = c.maxX - c.minX;
       const d = c.maxZ - c.minZ;
       if (w > 24 || d > 24) continue;

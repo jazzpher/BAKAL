@@ -168,6 +168,138 @@ export function rayAABB(ox, oy, oz, dx, dy, dz, b, maxDist = Infinity) {
   return { distance: tmin, nx, ny, nz };
 }
 
+/** Linear height of a sloped ramp collider at world (x, z). */
+export function rampSurfaceY(c, x, z) {
+  const r = c.ramp;
+  const span = r.axis === 'x' ? Math.max(0.001, c.maxX - c.minX) : Math.max(0.001, c.maxZ - c.minZ);
+  let u = r.axis === 'x' ? (x - c.minX) / span : (z - c.minZ) / span;
+  if (r.dir < 0) u = 1 - u;
+  if (u < 0) u = 0;
+  else if (u > 1) u = 1;
+  return r.y0 + (r.y1 - r.y0) * u;
+}
+
+/**
+ * Ray against a sloped ramp wedge (AABB clipped by y <= rampSurfaceY(b, x, z)).
+ * Returns entry distance and exact tilted top-face normal, or null.
+ */
+function rayRamp(ox, oy, oz, dx, dy, dz, b, maxDist = Infinity) {
+  let tmin = 0;
+  let tmax = maxDist;
+  let hitAxis = -1;
+  let hitSign = 0;
+  let hitSlope = false;
+
+  // X slab
+  if (Math.abs(dx) < 1e-9) {
+    if (ox < b.minX || ox > b.maxX) return null;
+  } else {
+    const inv = 1 / dx;
+    let t1 = (b.minX - ox) * inv;
+    let t2 = (b.maxX - ox) * inv;
+    let sign = -1;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+      sign = 1;
+    }
+    if (t1 > tmin) {
+      tmin = t1;
+      hitAxis = 0;
+      hitSign = sign;
+    }
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return null;
+  }
+
+  // Y slab
+  if (Math.abs(dy) < 1e-9) {
+    if (oy < b.minY || oy > b.maxY) return null;
+  } else {
+    const inv = 1 / dy;
+    let t1 = (b.minY - oy) * inv;
+    let t2 = (b.maxY - oy) * inv;
+    let sign = -1;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+      sign = 1;
+    }
+    if (t1 > tmin) {
+      tmin = t1;
+      hitAxis = 1;
+      hitSign = sign;
+    }
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return null;
+  }
+
+  // Z slab
+  if (Math.abs(dz) < 1e-9) {
+    if (oz < b.minZ || oz > b.maxZ) return null;
+  } else {
+    const inv = 1 / dz;
+    let t1 = (b.minZ - oz) * inv;
+    let t2 = (b.maxZ - oz) * inv;
+    let sign = -1;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+      sign = 1;
+    }
+    if (t1 > tmin) {
+      tmin = t1;
+      hitAxis = 2;
+      hitSign = sign;
+    }
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return null;
+  }
+
+  // Clip against sloped plane: y - (y0 + slope * s) <= 0
+  const r = b.ramp;
+  const span = r.axis === 'x' ? Math.max(0.001, b.maxX - b.minX) : Math.max(0.001, b.maxZ - b.minZ);
+  const k = ((r.y1 - r.y0) / span) * (r.dir < 0 ? -1 : 1);
+  const ref = r.axis === 'x' ? (r.dir < 0 ? b.maxX : b.minX) : (r.dir < 0 ? b.maxZ : b.minZ);
+  const p0 = r.axis === 'x' ? ox : oz;
+  const pd = r.axis === 'x' ? dx : dz;
+  const f0 = oy - (r.y0 + k * (p0 - ref));
+  const df = dy - k * pd;
+
+  if (Math.abs(df) < 1e-9) {
+    if (f0 > 0) return null;
+  } else {
+    const ts = -f0 / df;
+    if (df < 0) {
+      // Entering the wedge through the top sloped face
+      if (ts > tmin) {
+        tmin = ts;
+        hitSlope = true;
+      }
+    } else {
+      // Exiting the wedge through the top sloped face
+      if (ts < tmax) tmax = ts;
+    }
+    if (tmin > tmax) return null;
+  }
+
+  if ((!hitSlope && hitAxis === -1) || tmin > maxDist) return null;
+  if (hitSlope) {
+    const invLen = 1 / Math.hypot(k, 1);
+    if (r.axis === 'x') return { distance: tmin, nx: -k * invLen, ny: invLen, nz: 0 };
+    return { distance: tmin, nx: 0, ny: invLen, nz: -k * invLen };
+  }
+  return {
+    distance: tmin,
+    nx: hitAxis === 0 ? hitSign : 0,
+    ny: hitAxis === 1 ? hitSign : 0,
+    nz: hitAxis === 2 ? hitSign : 0,
+  };
+}
+
 /**
  * Full hitscan world test including the floor. Direction must be normalized.
  * When `out` is supplied, it is populated in-place to avoid heap allocations.
@@ -197,8 +329,10 @@ export function raycastWorld(origin, dir, colliders, maxDist = 140, out = null) 
 
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
-    if (c.bulletIgnore) continue;
-    const hit = rayAABB(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, c, bestDist);
+    if (c.disabled || c.bulletIgnore) continue;
+    const hit = c.ramp
+      ? rayRamp(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, c, bestDist)
+      : rayAABB(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, c, bestDist);
     if (hit && hit.distance < bestDist) {
       bestDist = hit.distance;
       bestNx = hit.nx;
@@ -250,8 +384,10 @@ export function hasLineOfSight(from, to, colliders) {
   const limit = dist - 0.22;
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
-    if (c.bulletIgnore) continue;
-    const hit = rayAABB(ox, oy, oz, vx, vy, vz, c, limit);
+    if (c.disabled || c.bulletIgnore) continue;
+    const hit = c.ramp
+      ? rayRamp(ox, oy, oz, vx, vy, vz, c, limit)
+      : rayAABB(ox, oy, oz, vx, vy, vz, c, limit);
     if (hit) return false;
   }
   return true;
@@ -269,7 +405,7 @@ export function isCircleFree(x, z, r, colliders, limit = 30.05) {
   if (Math.abs(x) > limit || Math.abs(z) > limit) return false;
   let free = true;
   forEachCandidate(colliders, x - r, z - r, x + r, z + r, (c) => {
-    if (!free || c.maxY <= 0.25) return;
+    if (!free || c.disabled || c.maxY <= 0.25 || c.minY >= 1.95) return;
     if (circleIntersectsBox(x, z, r, c)) free = false;
   });
   return free;
@@ -331,13 +467,18 @@ export function moveCircle(pos, dx, dz, r, colliders, limit = 30.05, opts = null
       }
 
       forEachCandidate(colliders, pos.x - pad, pos.z - pad, pos.x + pad, pos.z + pad, (c) => {
-        if (c.maxY <= blockMinY || c.minY >= maxY) return;
+        if (c.disabled || c.maxY <= blockMinY || c.minY >= maxY) return;
         const cx = pos.x < c.minX ? c.minX : pos.x > c.maxX ? c.maxX : pos.x;
         const cz = pos.z < c.minZ ? c.minZ : pos.z > c.maxZ ? c.maxZ : pos.z;
         const vx = pos.x - cx;
         const vz = pos.z - cz;
         const d2 = vx * vx + vz * vz;
         if (d2 >= r2) return;
+
+        if (c.ramp) {
+          const surfY = rampSurfaceY(c, pos.x, pos.z);
+          if (surfY <= minY + Math.max(stepHeight, 0.62)) return;
+        }
 
         blocked = true;
         pushed = true;
@@ -393,7 +534,7 @@ export function moveCircle(pos, dx, dz, r, colliders, limit = 30.05, opts = null
 
 /**
  * Frame-rate-independent 3D vertical character physics with midpoint integration,
- * ceiling clamping, smooth step-up ledges, and elevated cover landing (crates/barriers).
+ * ceiling clamping, smooth step-up ledges, sloped ramp adhesion, and elevated cover landing.
  */
 export function resolveVertical(
   pos,
@@ -409,11 +550,22 @@ export function resolveVertical(
   let nextY = pos.y + dy;
 
   let supportY = 0;
+  let supportIsRamp = false;
   let ceilingY = Infinity;
   const supportR = r * 0.9;
 
   forEachCandidate(colliders, pos.x - r, pos.z - r, pos.x + r, pos.z + r, (c) => {
-    if (c.bulletIgnore) return;
+    if (c.disabled || c.bulletIgnore) return;
+    if (c.ramp) {
+      if (circleIntersectsBox(pos.x, pos.z, supportR, c)) {
+        const surfY = rampSurfaceY(c, pos.x, pos.z);
+        if (surfY <= pos.y + Math.max(stepHeight, 0.62) && surfY > supportY) {
+          supportY = surfY;
+          supportIsRamp = true;
+        }
+      }
+      return;
+    }
     // Ceiling test when rising
     if (dy > 0 && c.minY >= pos.y + playerHeight - 0.08) {
       if (circleIntersectsBox(pos.x, pos.z, r, c)) {
@@ -426,6 +578,7 @@ export function resolveVertical(
     if (c.maxY <= pos.y + stepHeight + 0.02 && c.maxY > supportY) {
       if (circleIntersectsBox(pos.x, pos.z, supportR, c)) {
         supportY = c.maxY;
+        supportIsRamp = false;
       }
     }
   });
@@ -446,11 +599,17 @@ export function resolveVertical(
     onGround = true;
     landed = !wasOnGround;
   } else if (pos.y <= supportY + 0.02 && nextVelY <= 0 && supportY > pos.y) {
-    // Smooth step-up onto low edges / crate lips
+    // Smooth step-up onto low edges / ramp lips / crate edges
     pos.y = supportY;
     nextVelY = 0;
     onGround = true;
     landed = !wasOnGround;
+  } else if (wasOnGround && nextVelY <= 0 && supportY > 0.001 && pos.y > supportY && pos.y - supportY <= 0.36 && supportIsRamp) {
+    // Smooth downhill ramp adhesion prevents hopping while descending slopes
+    pos.y = supportY;
+    nextVelY = 0;
+    onGround = true;
+    landed = false;
   } else {
     pos.y = Math.max(0, nextY);
     onGround = false;
@@ -465,7 +624,7 @@ export function canStandAt(x, y, z, r, standingHeight, colliders) {
   const minHead = y + 0.35;
   const maxHead = y + standingHeight;
   forEachCandidate(colliders, x - r, z - r, x + r, z + r, (c) => {
-    if (!clear || c.bulletIgnore) return;
+    if (!clear || c.disabled || c.bulletIgnore) return;
     if (c.maxY <= minHead || c.minY >= maxHead) return;
     if (circleIntersectsBox(x, z, r, c)) clear = false;
   });
@@ -511,7 +670,7 @@ export function resolveBodySeparation(pos, r, bots, colliders, limit = 29.85, mi
 
 /**
  * World bounce check for ejected shell casings and tiny debris points.
- * Checks the floor plane and nearby AABBs, reflecting velocity across the crossed axis.
+ * Checks the floor plane and nearby AABBs/ramps, reflecting velocity across the crossed axis.
  */
 export function collidePointWithWorld(prevX, prevY, prevZ, pos, vel, colliders, restitution = 0.36, friction = 0.6, out = null) {
   let bounced = false;
@@ -535,7 +694,20 @@ export function collidePointWithWorld(prevX, prevY, prevZ, pos, vel, colliders, 
     const maxZ = Math.max(prevZ, pos.z) + 0.03;
 
     forEachCandidate(colliders, minX, minZ, maxX, maxZ, (c) => {
-      if (bounced || c.bulletIgnore || c.maxY <= 0.01) return;
+      if (bounced || c.disabled || c.bulletIgnore || c.maxY <= 0.01) return;
+      if (c.ramp) {
+        if (pos.x < c.minX || pos.x > c.maxX || pos.z < c.minZ || pos.z > c.maxZ) return;
+        const surfY = rampSurfaceY(c, pos.x, pos.z);
+        if (pos.y <= surfY + 0.018 && pos.y >= c.minY - 0.05) {
+          pos.y = surfY + 0.018;
+          if (vel.y < 0) vel.y = Math.abs(vel.y) * restitution;
+          vel.x *= friction;
+          vel.z *= friction;
+          bounced = true;
+          surface = c.surface || 'metal';
+        }
+        return;
+      }
       if (
         pos.x < c.minX || pos.x > c.maxX ||
         pos.y < c.minY || pos.y > c.maxY ||

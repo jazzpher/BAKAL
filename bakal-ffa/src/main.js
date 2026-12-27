@@ -1126,6 +1126,12 @@ async function boot() {
     hud.showPickupToast(p.label, p.type);
   }
 
+  function onCrateDestroyed(crate) {
+    if (!crate || !crate.collider) return;
+    const c = crate.collider;
+    bots.nav.refreshRegion(c.minX - 0.6, c.maxX + 0.6, c.minZ - 0.6, c.maxZ + 0.6);
+  }
+
   function handleBlastDamage(blast) {
     if (!blast || G.mode !== 'playing') return;
     const blastDist = camera.position.distanceTo(blast.pos);
@@ -1136,6 +1142,12 @@ async function boot() {
       ps.camPunchVelR += (Math.random() - 0.5) * k * 0.38;
     }
     bots.notifyShot(blast.pos, blast.thrower);
+    world.destructibles?.damageInRadius(blast.pos, blast.radius * 0.78, 145, {
+      effects,
+      audio,
+      listener: { pos: camera.position, yaw: ps.yaw },
+      onDestroy: onCrateDestroyed,
+    });
 
     const thrower = blast.thrower;
     const throwerIsPlayer = !!thrower && thrower.kind === 'player';
@@ -1270,6 +1282,7 @@ async function boot() {
     const muzzle = rig.getMuzzleWorld(_muzzlePos);
 
     const botHits = new Map();
+    const crateHits = new Map();
     let tracerCount = 0;
     let decalCount = 0;
     let anyHit = false;
@@ -1320,7 +1333,25 @@ async function boot() {
         }
       } else if (worldHit.hit) {
         endPoint = worldHit.point;
-        if (decalCount < 4) {
+        const cCol = worldHit.collider;
+        if (cCol && cCol.destructibleId !== undefined && world.destructibles) {
+          const cMul = w.id === 'sniper' ? 1.25 : 1.0;
+          const distSpan = Math.max(1, w.falloffEnd - w.falloffStart);
+          const distT = clamp((worldHit.distance - w.falloffStart) / distSpan, 0, 1);
+          const cDmg = (w.damage - distT * (w.damage - w.damageFar)) * cMul;
+          const prevC = crateHits.get(cCol.destructibleId);
+          if (prevC) {
+            prevC.dmg += cDmg;
+            prevC.point.copy(worldHit.point);
+            prevC.normal.copy(worldHit.normal);
+          } else {
+            crateHits.set(cCol.destructibleId, {
+              dmg: cDmg,
+              point: worldHit.point.clone(),
+              normal: worldHit.normal.clone(),
+            });
+          }
+        } else if (decalCount < 4) {
           effects.impact(worldHit.point, worldHit.normal, worldHit.surface);
           decalCount++;
         }
@@ -1331,6 +1362,13 @@ async function boot() {
       if (tracerCount < 5) {
         effects.tracer(muzzle, endPoint);
         tracerCount++;
+      }
+    }
+
+    if (crateHits.size > 0 && world.destructibles) {
+      const cHooks = { effects, audio, listener: { pos: camera.position, yaw: ps.yaw }, onDestroy: onCrateDestroyed };
+      for (const [cid, agg] of crateHits.entries()) {
+        world.destructibles.damage(cid, agg.dmg, agg.point, agg.normal, cHooks);
       }
     }
 
@@ -1439,7 +1477,17 @@ async function boot() {
       } else if (worldHit.hit) {
         endPoint = worldHit.point;
         rayDist = worldHit.distance;
-        effects.impact(worldHit.point, worldHit.normal, worldHit.surface);
+        const cCol = worldHit.collider;
+        if (cCol && cCol.destructibleId !== undefined && world.destructibles) {
+          world.destructibles.damage(cCol.destructibleId, perRayDamage * 0.45, worldHit.point, worldHit.normal, {
+            effects,
+            audio,
+            listener: { pos: camera.position, yaw: ps.yaw },
+            onDestroy: onCrateDestroyed,
+          });
+        } else {
+          effects.impact(worldHit.point, worldHit.normal, worldHit.surface);
+        }
       } else {
         endPoint = _bEnd.copy(origin).addScaledVector(dir, 85);
       }
@@ -1455,6 +1503,7 @@ async function boot() {
     _bUp.crossVectors(_bRight, dir).normalize();
 
     const botHits = new Map();
+    const botCrateHits = new Map();
     let playerDmg = 0;
     let playerHead = false;
     let playerHitPoint = null;
@@ -1505,7 +1554,19 @@ async function boot() {
       } else if (worldHit.hit) {
         endPoint = worldHit.point;
         rayDist = worldHit.distance;
-        if (decalCount < 3) {
+        const cCol = worldHit.collider;
+        if (cCol && cCol.destructibleId !== undefined && world.destructibles) {
+          const prevC = botCrateHits.get(cCol.destructibleId);
+          if (prevC) {
+            prevC.dmg += perRayDamage * 0.45;
+          } else {
+            botCrateHits.set(cCol.destructibleId, {
+              dmg: perRayDamage * 0.45,
+              point: worldHit.point.clone(),
+              normal: worldHit.normal.clone(),
+            });
+          }
+        } else if (decalCount < 3) {
           effects.impact(worldHit.point, worldHit.normal, worldHit.surface);
           decalCount++;
         }
@@ -1519,6 +1580,13 @@ async function boot() {
       if (tracerCount < 4) {
         effects.tracer(origin, endPoint);
         tracerCount++;
+      }
+    }
+
+    if (botCrateHits.size > 0 && world.destructibles) {
+      const cHooks = { effects, audio, listener: { pos: camera.position, yaw: ps.yaw }, onDestroy: onCrateDestroyed };
+      for (const [cid, agg] of botCrateHits.entries()) {
+        world.destructibles.damage(cid, agg.dmg, agg.point, agg.normal, cHooks);
       }
     }
 
@@ -1848,6 +1916,8 @@ async function boot() {
     bots.setActive(true);
     pickups.resetMatch();
     grenades.resetMatch();
+    world.destructibles?.resetMatch();
+    bots.nav.rebuild();
     choosePlayerSpawn();
     syncPlayer();
 
@@ -2024,6 +2094,8 @@ async function boot() {
     bots.resetMatch();
     pickups.resetMatch();
     grenades.resetMatch();
+    world.destructibles?.resetMatch();
+    bots.nav.rebuild();
     effects.clear();
 
     camera.fov = MENU_FOV;
@@ -2397,6 +2469,12 @@ async function boot() {
     _audioListener.yaw = ps.yaw;
     grenades.update(dt, combatantsList, _audioListener, handleBlastDamage);
     if (G.mode !== 'playing') return;
+    world.destructibles?.update(dt, world.colliders, {
+      effects,
+      audio,
+      listener: _audioListener,
+      onDestroy: onCrateDestroyed,
+    });
 
     bots.update(dt);
     if (G.mode !== 'playing') return;
@@ -2615,6 +2693,7 @@ async function boot() {
           })),
           pickups: pickups.getState(),
           grenades: grenades.getState(),
+          destructibles: world.destructibles ? world.destructibles.getState() : null,
           standings: getStandings(),
           audio: audio.getState(),
           fps: G.fps,
@@ -2643,6 +2722,7 @@ async function boot() {
       setScoreboard(on) { setScoreboardOpen(on); return scoreboardOpen; },
       getPickups() { return pickups; },
       getGrenades() { return grenades; },
+      getDestructibles() { return world.destructibles; },
       getCareer() { return { ...career }; },
       getWeapons() { return WEAPONS; },
       setAim(yaw, pitch) { ps.yaw = yaw; ps.pitch = pitch; resetRecoilState(); },
@@ -2655,8 +2735,8 @@ async function boot() {
         resetRecoilState();
         updateCamera(0.016);
       },
-      teleport(x, z, yaw = null) {
-        ps.pos.set(x, 0, z);
+      teleport(x, z, yaw = null, y = 0) {
+        ps.pos.set(x, y, z);
         if (yaw !== null) ps.yaw = yaw;
         ps.velX = 0; ps.velZ = 0; ps.velY = 0; ps.onGround = true;
         ps.slideTimer = 0; ps.slideCooldown = 0;

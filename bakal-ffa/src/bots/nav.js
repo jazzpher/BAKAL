@@ -17,12 +17,26 @@ export class NavGrid {
     this.stamp = new Uint32Array(N * N);
     this.open = [];
     this.run = 0;
+    this.rebuild();
+  }
+
+  _updateCell(ix, iz) {
+    const wx = MIN + ix * CELL + CELL * 0.5;
+    const wz = MIN + iz * CELL + CELL * 0.5;
+    this.walk[iz * N + ix] = isCircleFree(wx, wz, 0.5, this.colliders, 29.35) ? 1 : 0;
+  }
+
+  rebuild() {
     for (let z = 0; z < N; z++) {
-      for (let x = 0; x < N; x++) {
-        const wx = MIN + x * CELL + CELL * 0.5;
-        const wz = MIN + z * CELL + CELL * 0.5;
-        this.walk[z * N + x] = isCircleFree(wx, wz, 0.5, colliders, 29.35) ? 1 : 0;
-      }
+      for (let x = 0; x < N; x++) this._updateCell(x, z);
+    }
+  }
+
+  refreshRegion(minX, maxX, minZ, maxZ) {
+    const [ix0, iz0] = this.cellOf(minX - 0.5, minZ - 0.5);
+    const [ix1, iz1] = this.cellOf(maxX + 0.5, maxZ + 0.5);
+    for (let z = iz0; z <= iz1; z++) {
+      for (let x = ix0; x <= ix1; x++) this._updateCell(x, z);
     }
   }
 

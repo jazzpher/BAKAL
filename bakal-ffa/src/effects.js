@@ -684,6 +684,56 @@ export class Effects {
     }
   }
 
+  /** Warm timber splinter chips and sawdust puff when wooden crates take hits or shatter. */
+  woodSplinter(pos, normal = null, count = 10) {
+    if (!pos) return;
+    const px = pos.x || 0;
+    const py = pos.y || 0;
+    const pz = pos.z || 0;
+    const nx = normal ? normal.x || 0 : 0;
+    const ny = normal ? normal.y || 0 : 0.35;
+    const nz = normal ? normal.z || 0 : 0;
+
+    const chips = Math.max(4, Math.min(28, count));
+    for (let i = 0; i < chips; i++) {
+      const sp = rnd(2.2, 6.8);
+      const tone = rnd(0.75, 1.15);
+      this.sparks.spawn(
+        px + rnd(-0.12, 0.12),
+        py + rnd(-0.12, 0.12),
+        pz + rnd(-0.12, 0.12),
+        (nx * 0.6 + rnd(-0.85, 0.85)) * sp,
+        (ny * 0.55 + rnd(0.1, 1.05)) * sp,
+        (nz * 0.6 + rnd(-0.85, 0.85)) * sp,
+        rnd(0.22, 0.52),
+        0.92 * tone,
+        0.62 * tone,
+        0.34 * tone,
+        13.5,
+        0.95
+      );
+    }
+
+    const puffs = chips >= 16 ? 6 : 2;
+    for (let i = 0; i < puffs; i++) {
+      const shade = rnd(0.38, 0.52);
+      this.smoke.spawn(
+        px + rnd(-0.18, 0.18),
+        py + rnd(-0.12, 0.18),
+        pz + rnd(-0.18, 0.18),
+        nx * rnd(0.5, 1.4) + rnd(-1.1, 1.1),
+        rnd(0.35, 1.25),
+        nz * rnd(0.5, 1.4) + rnd(-1.1, 1.1),
+        rnd(0.32, 0.62),
+        shade * 1.15,
+        shade * 0.90,
+        shade * 0.62,
+        -0.38,
+        2.1
+      );
+    }
+  }
+
   /** Low concrete dust and boot-scrape spark puff behind player feet during tactical slides. */
   slideDust(pos, vel = null) {
     if (!pos) return;

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { raycastWorld } from './physics.js';
+import { raycastWorld, rampSurfaceY } from './physics.js';
 import { mergeRigidMeshes, mergeTintedMeshes } from './bake.js';
 
 /* ---------------------------------------------------------------------------
@@ -468,10 +468,34 @@ export class GrenadeManager {
           collided = true;
         }
 
-        // 3. World AABB colliders (containers, crates, barriers, drums, furnace, etc.)
+        // 3. World AABB & sloped ramp colliders (containers, crates, barriers, ramps, etc.)
         for (let ci = 0; ci < colliders.length; ci++) {
           const c = colliders[ci];
-          if (c.bulletIgnore || c.maxY <= 0.01) continue;
+          if (c.disabled || c.bulletIgnore || c.maxY <= 0.01) continue;
+          if (c.ramp) {
+            if (
+              g.pos.x + r < c.minX || g.pos.x - r > c.maxX ||
+              g.pos.z + r < c.minZ || g.pos.z - r > c.maxZ
+            ) {
+              continue;
+            }
+            const surfY = rampSurfaceY(c, g.pos.x, g.pos.z);
+            if (g.pos.y - r <= surfY && g.pos.y >= c.minY - r) {
+              g.pos.y = surfY + r + 0.0002;
+              const rr = c.ramp;
+              const span = rr.axis === 'x' ? Math.max(0.001, c.maxX - c.minX) : Math.max(0.001, c.maxZ - c.minZ);
+              const k = ((rr.y1 - rr.y0) / span) * (rr.dir < 0 ? -1 : 1);
+              const invLen = 1 / Math.hypot(k, 1);
+              const rnx = rr.axis === 'x' ? -k * invLen : 0;
+              const rny = invLen;
+              const rnz = rr.axis === 'z' ? -k * invLen : 0;
+              const impact = this._applySurfaceContact(g, rnx, rny, rnz, h);
+              if (impact > stepMaxImpact) stepMaxImpact = impact;
+              groundedThisSubstep = true;
+              collided = true;
+            }
+            continue;
+          }
           if (
             g.pos.x + r < c.minX || g.pos.x - r > c.maxX ||
             g.pos.y + r < c.minY || g.pos.y - r > c.maxY ||

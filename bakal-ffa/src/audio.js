@@ -135,14 +135,19 @@ export class AudioEngine {
     this.slideBuffers = [];
     this.streakBuffers = [];
     this.whizBuffers = [];
+    this.woodHitBuffers = [];
+    this.woodBreakBuffers = [];
     this._explosionIdx = 0;
     this._throwIdx = 0;
     this._bounceIdx = 0;
     this._slideIdx = 0;
     this._whizIdx = 0;
+    this._woodHitIdx = 0;
+    this._woodBreakIdx = 0;
     this._lastGrenadeBounceTime = 0;
     this._lastSlideTime = 0;
     this._lastWhizTime = 0;
+    this._lastWoodHitTime = 0;
     this.activeExplosions = 0;
     this.activeWhizzes = 0;
   }
@@ -263,6 +268,10 @@ export class AudioEngine {
     ];
     this.whizBuffers = [];
     for (let i = 0; i < 2; i++) this.whizBuffers.push(this._synthBulletWhiz(38431 + i * 4951));
+    this.woodHitBuffers = [];
+    for (let i = 0; i < 2; i++) this.woodHitBuffers.push(this._synthWoodHit(41801 + i * 3517));
+    this.woodBreakBuffers = [];
+    for (let i = 0; i < 2; i++) this.woodBreakBuffers.push(this._synthWoodBreak(47209 + i * 6211));
 
     this._startAmbient();
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
@@ -1206,6 +1215,87 @@ export class AudioEngine {
     return buf;
   }
 
+  _synthWoodHit(seed) {
+    const sr = this.ctx.sampleRate;
+    const dur = 0.22;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const out = buf.getChannelData(0);
+    const rng = mulberry32(seed);
+    const p = 0.92 + rng() * 0.16;
+
+    const thudBP = new Biquad(sr, 'bp', 235 * p, 2.2);
+    const bodyBP = new Biquad(sr, 'bp', 620 * p, 2.4);
+    const snapBP = new Biquad(sr, 'bp', 2100 * p, 1.5);
+    const dc = new Biquad(sr, 'hp', 45, 0.707);
+
+    let ph = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+      ph += (2 * Math.PI * (145 * p + 95 * Math.exp(-t / 0.012))) / sr;
+      const thump = (Math.sin(ph) * 0.55 + thudBP.process(w) * 1.4) * envAD(t, 0.0008, 0.032);
+      const knock = bodyBP.process(w) * envAD(t, 0.0005, 0.024) * 1.15;
+      const splinter = snapBP.process(w) * envAD(t, 0.0003, 0.011) * 0.95;
+      const fade = t > dur - 0.025 ? Math.max(0, (dur - t) / 0.025) : 1;
+      out[i] = dc.process(softClip(thump + knock + splinter, 1.4)) * fade;
+    }
+    sanitizeAndNormalize([out], 0.90);
+    return buf;
+  }
+
+  _synthWoodBreak(seed) {
+    const sr = this.ctx.sampleRate;
+    const dur = 0.72;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rng = mulberry32(seed);
+
+    const crackBP = new Biquad(sr, 'bp', 980, 1.3);
+    const lowBP = new Biquad(sr, 'bp', 220, 1.8);
+    const dcL = new Biquad(sr, 'hp', 40, 0.707);
+    const dcR = new Biquad(sr, 'hp', 40, 0.707);
+
+    // Heavy initial timber crunch + split
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+      const crunch = (lowBP.process(w) * 1.35 * envAD(t, 0.001, 0.085) + crackBP.process(w) * 1.5 * envAD(t, 0.0006, 0.055));
+      outL[i] = crunch * (0.94 + rng() * 0.08);
+      outR[i] = crunch * (0.94 + rng() * 0.08);
+    }
+
+    // 14 tumbling board clatter impacts
+    for (let k = 0; k < 14; k++) {
+      const t0 = 0.025 + Math.pow(rng(), 1.35) * 0.56;
+      const s0 = Math.floor(t0 * sr);
+      const hLen = Math.min(len - s0, Math.floor((0.032 + rng() * 0.045) * sr));
+      if (hLen < 12) continue;
+      const bp = new Biquad(sr, 'bp', 340 + rng() * 1450, 2.5 + rng() * 1.8);
+      const amp = (0.32 + rng() * 0.35) * (1 - t0 * 0.65);
+      const pan = rng() * 1.6 - 0.8;
+      const gL = Math.cos(((pan + 1) * Math.PI) / 4);
+      const gR = Math.sin(((pan + 1) * Math.PI) / 4);
+      for (let j = 0; j < hLen; j++) {
+        const tj = j / sr;
+        const val = bp.process(rng() * 2 - 1) * envAD(tj, 0.0005, 0.012 + (j / hLen) * 0.008) * amp;
+        outL[s0 + j] += val * gL;
+        outR[s0 + j] += val * gR;
+      }
+    }
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const fade = t > dur - 0.05 ? Math.max(0, (dur - t) / 0.05) : 1;
+      outL[i] = dcL.process(softClip(outL[i], 1.45)) * fade;
+      outR[i] = dcR.process(softClip(outR[i], 1.45)) * fade;
+    }
+    sanitizeAndNormalize([outL, outR], 0.94);
+    return buf;
+  }
+
   setVolume(v) {
     this.volume = clamp(v, 0, 1);
     if (this.master && this.ctx) {
@@ -2006,6 +2096,78 @@ export class AudioEngine {
       }
     };
     src.start(now + 0.002);
+  }
+
+  playWoodHit(position = null, listener = null) {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.woodHitBuffers.length) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    if (now - this._lastWoodHitTime < 0.045) return;
+    this._lastWoodHitTime = now;
+
+    let pan = 0;
+    let spatialGain = 0.45;
+    const sp = this._spatialize(position, listener);
+    if (sp) {
+      if (sp.distance > 58) return;
+      pan = sp.pan;
+      spatialGain = clamp(0.55 / (1 + sp.distance * 0.085), 0.03, 0.55);
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.woodHitBuffers[this._woodHitIdx++ % this.woodHitBuffers.length];
+    src.playbackRate.value = rand(0.9, 1.14);
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    const out = this._gain(spatialGain);
+    src.connect(panner);
+    panner.connect(out);
+    out.connect(this.sfxBus);
+
+    src.onended = () => {
+      try { src.disconnect(); panner.disconnect(); out.disconnect(); } catch { /* noop */ }
+    };
+    src.start(now + 0.002);
+  }
+
+  playWoodBreak(position = null, listener = null) {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.woodBreakBuffers.length) return;
+    const ctx = this.ctx;
+    let pan = 0;
+    let spatialGain = 0.72;
+    let cutoff = 12000;
+    const sp = this._spatialize(position, listener);
+    if (sp) {
+      if (sp.distance > 70) return;
+      pan = sp.pan;
+      spatialGain = clamp(0.85 / (1 + Math.max(0, sp.distance - 2.5) * 0.06), 0.06, 0.85);
+      cutoff = clamp(12000 / (1 + sp.distance * 0.045), 1100, 12000);
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.woodBreakBuffers[this._woodBreakIdx++ % this.woodBreakBuffers.length];
+    src.playbackRate.value = rand(0.92, 1.08);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = cutoff;
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    const out = this._gain(spatialGain);
+    const send = this._gain(0.26);
+
+    src.connect(lp);
+    lp.connect(panner);
+    panner.connect(out);
+    out.connect(this.sfxBus);
+    out.connect(send);
+    send.connect(this.reverb);
+
+    src.onended = () => {
+      try { src.disconnect(); lp.disconnect(); panner.disconnect(); out.disconnect(); send.disconnect(); } catch { /* noop */ }
+    };
+    src.start(ctx.currentTime + 0.002);
   }
 
   /* ----------------------------- Industrial ambience ----------------------------- */

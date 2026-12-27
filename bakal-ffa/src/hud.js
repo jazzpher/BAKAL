@@ -897,6 +897,7 @@ export class HUD {
     ctx.lineWidth = 1;
     for (let i = 0; i < rcols.length; i++) {
       const col = rcols[i];
+      if (col.disabled || col.kind === 'pillar') continue;
       const dx0 = col.minX - px;
       const dx1 = col.maxX - px;
       const dz0 = col.minZ - pz;
@@ -923,6 +924,9 @@ export class HUD {
       if (col.kind === 'furnace') {
         ctx.fillStyle = 'rgba(255,132,42,0.4)';
         ctx.strokeStyle = 'rgba(255,182,100,0.85)';
+      } else if (col.kind === 'catwalk' || col.kind === 'ramp') {
+        ctx.fillStyle = 'rgba(115,175,225,0.22)';
+        ctx.strokeStyle = 'rgba(155,210,255,0.55)';
       } else if (col.kind === 'container') {
         ctx.fillStyle = 'rgba(130,155,162,0.28)';
         ctx.strokeStyle = 'rgba(200,220,224,0.4)';
