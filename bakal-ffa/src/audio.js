@@ -139,6 +139,8 @@ export class AudioEngine {
     this.woodBreakBuffers = [];
     this.barrelHissBuffers = [];
     this.smokePopBuffers = [];
+    this.killChimeBuffer = null;
+    this.rankUpBuffer = null;
     this._explosionIdx = 0;
     this._throwIdx = 0;
     this._bounceIdx = 0;
@@ -277,6 +279,8 @@ export class AudioEngine {
     for (let i = 0; i < 2; i++) this.woodBreakBuffers.push(this._synthWoodBreak(47209 + i * 6211));
     this.barrelHissBuffers = [this._synthBarrelHiss(51823)];
     this.smokePopBuffers = [this._synthSmokePop(56377)];
+    this.killChimeBuffer = this._synthKillChime(61403);
+    this.rankUpBuffer = this._synthRankUp(64919);
 
     this._startAmbient();
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
@@ -1353,6 +1357,152 @@ export class AudioEngine {
     return buf;
   }
 
+  _synthKillChime(seed) {
+    const sr = this.ctx.sampleRate;
+    const dur = 0.44;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rng = mulberry32(seed);
+
+    const strikeBP1 = new Biquad(sr, 'bp', 2850, 3.2);
+    const strikeBP2 = new Biquad(sr, 'bp', 5200, 4.0);
+    const dcL = new Biquad(sr, 'hp', 32, 0.707);
+    const dcR = new Biquad(sr, 'hp', 32, 0.707);
+
+    let subPhase = 0;
+    const monoPing = new Float32Array(len);
+    const slapOffL = Math.floor(0.032 * sr);
+    const slapOffR = Math.floor(0.041 * sr);
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+
+      // Subtle low confirm chest punch
+      const fSub = 78 + 128 * Math.exp(-t / 0.015);
+      subPhase += (2 * Math.PI * fSub) / sr;
+      const punch = Math.sin(subPhase) * envAD(t, 0.0005, 0.052) * 0.52;
+
+      // Crisp forged-steel striker transient
+      const transient = (strikeBP1.process(w) * 1.15 + strikeBP2.process(w) * 0.85) * envAD(t, 0.0002, 0.0085) * 0.62;
+
+      // Forged-steel harmonic ping (A5 root + 5th + octave + bell partial)
+      const eRoot = envAD(t, 0.0008, 0.165);
+      const eFifth = envAD(t, 0.001, 0.13);
+      const eOct = envAD(t, 0.0007, 0.10);
+      const eBell = envAD(t, 0.0004, 0.046);
+
+      const pingL =
+        Math.sin(2 * Math.PI * 879.2 * t) * eRoot * 0.54 +
+        Math.sin(2 * Math.PI * 1319.6 * t) * eFifth * 0.32 +
+        Math.sin(2 * Math.PI * 1758.8 * t) * eOct * 0.22 +
+        Math.sin(2 * Math.PI * 2486.0 * t) * eBell * 0.16;
+      const pingR =
+        Math.sin(2 * Math.PI * 880.8 * t) * eRoot * 0.54 +
+        Math.sin(2 * Math.PI * 1317.4 * t) * eFifth * 0.32 +
+        Math.sin(2 * Math.PI * 1761.2 * t) * eOct * 0.22 +
+        Math.sin(2 * Math.PI * 2493.0 * t) * eBell * 0.16;
+
+      monoPing[i] = (pingL + pingR) * 0.5 + transient * 0.4;
+      const slapL = i >= slapOffL ? monoPing[i - slapOffL] * 0.16 : 0;
+      const slapR = i >= slapOffR ? monoPing[i - slapOffR] * 0.16 : 0;
+
+      const fade = t > dur - 0.035 ? Math.max(0, (dur - t) / 0.035) : 1;
+      outL[i] = dcL.process(softClip(punch + transient * 0.96 + pingL + slapL, 1.18)) * fade;
+      outR[i] = dcR.process(softClip(punch + transient * 1.04 + pingR + slapR, 1.18)) * fade;
+    }
+
+    sanitizeAndNormalize([outL, outR], 0.92);
+    return buf;
+  }
+
+  _synthRankUp(seed) {
+    const sr = this.ctx.sampleRate;
+    const dur = 0.86;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    const outL = buf.getChannelData(0);
+    const outR = buf.getChannelData(1);
+    const rng = mulberry32(seed);
+
+    const anvilBP1 = new Biquad(sr, 'bp', 2150, 3.0);
+    const anvilBP2 = new Biquad(sr, 'bp', 3850, 3.8);
+    const shimmerBP = new Biquad(sr, 'bp', 4800, 1.8);
+    const dcL = new Biquad(sr, 'hp', 28, 0.707);
+    const dcR = new Biquad(sr, 'hp', 28, 0.707);
+
+    let sub1 = 0;
+    let sub3 = 0;
+
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = rng() * 2 - 1;
+      const w2 = rng() * 2 - 1;
+
+      // Note 1: Industrial forged-anvil root strike (D4 + A4 + sub punch)
+      sub1 += (2 * Math.PI * (58 + 54 * Math.exp(-t / 0.028))) / sr;
+      const e1 = envAD(t, 0.0012, 0.20);
+      const clang1 = (anvilBP1.process(w) * 1.1 + anvilBP2.process(w2) * 0.75) * envAD(t, 0.0004, 0.022) * 0.65;
+      const n1L = (Math.sin(sub1) * 0.48 + Math.sin(2 * Math.PI * 293.66 * t) * 0.44 + Math.sin(2 * Math.PI * 440.0 * t) * 0.34 + Math.sin(2 * Math.PI * 587.33 * t) * 0.20) * e1 + clang1;
+      const n1R = (Math.sin(sub1) * 0.48 + Math.sin(2 * Math.PI * 294.4 * t) * 0.44 + Math.sin(2 * Math.PI * 439.2 * t) * 0.34 + Math.sin(2 * Math.PI * 588.6 * t) * 0.20) * e1 + clang1;
+
+      // Note 2: Ascending steel strike (F#4 + D5 + A5)
+      const t2 = t - 0.115;
+      let n2L = 0;
+      let n2R = 0;
+      if (t2 > 0) {
+        const e2 = envAD(t2, 0.0014, 0.22);
+        const clang2 = anvilBP2.process(w) * envAD(t2, 0.0004, 0.016) * 0.48;
+        n2L = (Math.sin(2 * Math.PI * 369.99 * t2) * 0.44 + Math.sin(2 * Math.PI * 587.33 * t2) * 0.38 + Math.sin(2 * Math.PI * 880.0 * t2) * 0.24) * e2 + clang2;
+        n2R = (Math.sin(2 * Math.PI * 370.9 * t2) * 0.44 + Math.sin(2 * Math.PI * 586.2 * t2) * 0.38 + Math.sin(2 * Math.PI * 881.8 * t2) * 0.24) * e2 + clang2;
+      }
+
+      // Note 3: Triumphant forged-anvil chord + bright shimmer tail
+      const t3 = t - 0.235;
+      let n3L = 0;
+      let n3R = 0;
+      if (t3 > 0) {
+        sub3 += (2 * Math.PI * (73.42 + 46 * Math.exp(-t3 / 0.032))) / sr;
+        const e3 = envAD(t3, 0.0018, 0.34);
+        const eShim = envAD(t3, 0.014, 0.36);
+        const clang3 = (anvilBP1.process(w2) * 0.9 + anvilBP2.process(w) * 0.85) * envAD(t3, 0.0004, 0.024) * 0.6;
+        const air = shimmerBP.process(w * 0.5 + w2 * 0.5) * envAD(t3, 0.018, 0.28) * 0.22;
+        const vib = 1 + 0.002 * Math.sin(2 * Math.PI * 5.8 * t3);
+        n3L =
+          (Math.sin(sub3) * 0.46 +
+            Math.sin(2 * Math.PI * 293.66 * t3) * 0.34 +
+            Math.sin(2 * Math.PI * 440.0 * t3) * 0.38 +
+            Math.sin(2 * Math.PI * 587.33 * t3) * 0.42 +
+            Math.sin(2 * Math.PI * 739.99 * t3) * 0.34) * e3 +
+          (Math.sin(2 * Math.PI * 1174.66 * vib * t3) * 0.24 +
+            Math.sin(2 * Math.PI * 1479.98 * t3) * 0.16 +
+            Math.sin(2 * Math.PI * 1760.0 * t3) * 0.18 +
+            Math.sin(2 * Math.PI * 2349.32 * t3) * 0.10) * eShim +
+          clang3 + air * 0.95;
+        n3R =
+          (Math.sin(sub3) * 0.46 +
+            Math.sin(2 * Math.PI * 294.2 * t3) * 0.34 +
+            Math.sin(2 * Math.PI * 439.1 * t3) * 0.38 +
+            Math.sin(2 * Math.PI * 588.4 * t3) * 0.42 +
+            Math.sin(2 * Math.PI * 741.4 * t3) * 0.34) * e3 +
+          (Math.sin(2 * Math.PI * 1176.5 * vib * t3) * 0.24 +
+            Math.sin(2 * Math.PI * 1477.5 * t3) * 0.16 +
+            Math.sin(2 * Math.PI * 1763.0 * t3) * 0.18 +
+            Math.sin(2 * Math.PI * 2353.0 * t3) * 0.10) * eShim +
+          clang3 + air * 1.05;
+      }
+
+      const fade = t > dur - 0.07 ? Math.max(0, (dur - t) / 0.07) : 1;
+      outL[i] = dcL.process(softClip(n1L + n2L + n3L, 1.24)) * fade;
+      outR[i] = dcR.process(softClip(n1R + n2R + n3R, 1.24)) * fade;
+    }
+
+    sanitizeAndNormalize([outL, outR], 0.93);
+    return buf;
+  }
+
   setVolume(v) {
     this.volume = clamp(v, 0, 1);
     if (this.master && this.ctx) {
@@ -1383,6 +1533,8 @@ export class AudioEngine {
       explosionBuffers: this.explosionBuffers.length,
       barrelHissBuffers: this.barrelHissBuffers.length,
       smokePopBuffers: this.smokePopBuffers.length,
+      killChimeBuffers: this.killChimeBuffer ? 1 : 0,
+      rankUpBuffers: this.rankUpBuffer ? 1 : 0,
       weaponPools: pools,
       activeBotShots: this.activeBotShots,
     };
@@ -2321,6 +2473,243 @@ export class AudioEngine {
     if (now - this._lastSuppressTime < 0.24) return;
     this._lastSuppressTime = now;
     this._osc('sine', 72, 48, now + 0.002, 0.18, 0.18, this.sfxBus, 0.008);
+  }
+
+  playKillChime(comboCount = 1, isHeadshot = false) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime + 0.002;
+    const ladder = [1.0, 1.122, 1.26, 1.498, 1.682, 2.0];
+    const n = Number.isFinite(comboCount) ? Math.floor(comboCount) : 1;
+    const rate = ladder[Math.min(5, Math.max(0, n - 1))];
+
+    if (this.killChimeBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.killChimeBuffer;
+      src.playbackRate.value = rate;
+      const out = this._gain(0.48);
+      const send = this._gain(0.22);
+      src.connect(out);
+      out.connect(this.uiBus);
+      out.connect(send);
+      send.connect(this.reverb);
+      src.onended = () => {
+        try {
+          src.disconnect();
+          out.disconnect();
+          send.disconnect();
+        } catch {
+          /* noop */
+        }
+      };
+      src.start(t);
+    }
+
+    if (isHeadshot) {
+      // Crisp high-frequency crystalline "dink" crunch transient
+      const hsMul = clamp(0.92 + rate * 0.16, 1.0, 1.28);
+      this._osc('sine', 2980 * hsMul, 2820 * hsMul, t, 0.115, 0.18, this.uiBus, 0.0008);
+      this._osc('triangle', 4420 * hsMul, 4160 * hsMul, t + 0.004, 0.082, 0.11, this.uiBus, 0.0006);
+      this._noiseBand(t, 0.028, 'bandpass', 5400, 3.6, 0.20, this.uiBus, 0.0005);
+    }
+  }
+
+  playMedalChime(tone = 'amber') {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime + 0.002;
+    // Crisp metallic badge stamp transient
+    this._noiseBand(t, 0.018, 'bandpass', 3250, 4.0, 0.09, this.uiBus, 0.0006);
+
+    if (tone === 'gold') {
+      // Rich celebratory major triad + shimmer
+      this._osc('triangle', 659.25, 662, t, 0.14, 0.13, this.uiBus, 0.002);
+      this._osc('triangle', 830.61, 834, t + 0.055, 0.16, 0.13, this.uiBus, 0.002);
+      this._osc('triangle', 987.77, 992, t + 0.11, 0.24, 0.14, this.uiBus, 0.002);
+      this._osc('sine', 1318.5, 1326, t + 0.11, 0.26, 0.11, this.uiBus, 0.002);
+    } else if (tone === 'danger') {
+      // Assertive forged-steel triad with heavy punch
+      this._osc('triangle', 293.66, 290, t, 0.16, 0.13, this.uiBus, 0.002);
+      this._osc('triangle', 587.33, 590, t, 0.15, 0.13, this.uiBus, 0.002);
+      this._osc('triangle', 880.0, 885, t + 0.052, 0.18, 0.13, this.uiBus, 0.002);
+      this._osc('sine', 1174.66, 1182, t + 0.105, 0.24, 0.12, this.uiBus, 0.002);
+    } else if (tone === 'blue') {
+      // Clean tactical double-harmonic
+      this._osc('triangle', 698.46, 702, t, 0.12, 0.12, this.uiBus, 0.002);
+      this._osc('sine', 1396.91, 1404, t, 0.10, 0.07, this.uiBus, 0.002);
+      this._osc('triangle', 1046.5, 1052, t + 0.068, 0.18, 0.13, this.uiBus, 0.002);
+      this._osc('sine', 1567.98, 1575, t + 0.068, 0.16, 0.08, this.uiBus, 0.002);
+    } else {
+      // Default amber: crisp double-harmonic steel sting
+      this._osc('triangle', 587.33, 591, t, 0.12, 0.13, this.uiBus, 0.002);
+      this._osc('sine', 1174.66, 1180, t, 0.10, 0.08, this.uiBus, 0.002);
+      this._osc('triangle', 880.0, 886, t + 0.065, 0.19, 0.14, this.uiBus, 0.002);
+      this._osc('sine', 1760.0, 1770, t + 0.065, 0.16, 0.08, this.uiBus, 0.002);
+    }
+  }
+
+  playRankUp() {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.rankUpBuffer) return;
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = this.rankUpBuffer;
+    const out = this._gain(0.58);
+    const send = this._gain(0.34);
+    src.connect(out);
+    out.connect(this.uiBus);
+    out.connect(send);
+    send.connect(this.reverb);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        out.disconnect();
+        send.disconnect();
+      } catch {
+        /* noop */
+      }
+    };
+    src.start(ctx.currentTime + 0.002);
+  }
+
+  playStreakReady(id) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime + 0.002;
+
+    if (id === 'uav') {
+      // Double sonar radar pulse
+      this._osc('sine', 1320, 1345, t, 0.14, 0.15, this.uiBus, 0.003);
+      this._osc('sine', 2640, 2670, t, 0.085, 0.07, this.uiBus, 0.002);
+      this._noiseBand(t, 0.02, 'bandpass', 3400, 4.5, 0.08, this.uiBus, 0.001);
+      this._osc('sine', 1760, 1795, t + 0.165, 0.21, 0.17, this.uiBus, 0.003);
+      this._osc('sine', 3520, 3560, t + 0.165, 0.11, 0.08, this.uiBus, 0.002);
+    } else if (id === 'overdrive') {
+      // Rising adrenaline synth swell + sub thump
+      this._osc('sine', 94, 42, t, 0.24, 0.30, this.uiBus, 0.004);
+      this._osc('triangle', 220, 660, t + 0.01, 0.36, 0.14, this.uiBus, 0.10);
+      this._osc('sawtooth', 330, 990, t + 0.01, 0.36, 0.065, this.uiBus, 0.12);
+      if (this.pinkBuffer) {
+        this._noiseBand(t + 0.01, 0.34, 'bandpass', 1450, 1.4, 0.12, this.uiBus, 0.12, this.pinkBuffer);
+      }
+      this._osc('sine', 880, 1320, t + 0.31, 0.16, 0.13, this.uiBus, 0.004);
+    } else if (id === 'barrage') {
+      // Tactical radio confirmation double-chirp
+      this._noiseBand(t, 0.022, 'bandpass', 2450, 2.6, 0.14, this.uiBus, 0.001);
+      this._osc('triangle', 1180, 1480, t + 0.018, 0.055, 0.13, this.uiBus, 0.002);
+      this._osc('triangle', 1480, 1880, t + 0.095, 0.072, 0.14, this.uiBus, 0.002);
+      this._osc('sine', 940, 920, t + 0.185, 0.095, 0.12, this.uiBus, 0.003);
+      this._noiseBand(t + 0.275, 0.024, 'bandpass', 2150, 2.4, 0.12, this.uiBus, 0.001);
+    } else {
+      this._osc('triangle', 880, 1174.66, t, 0.12, 0.13, this.uiBus, 0.002);
+      this._osc('sine', 1318.5, 1340, t + 0.08, 0.16, 0.13, this.uiBus, 0.002);
+    }
+  }
+
+  playArtilleryWhistle(position = null, listener = null) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    let pan = 0;
+    let gain = 0.44;
+    const sp = this._spatialize(position, listener);
+    if (sp) {
+      if (sp.distance > 95) return;
+      pan = sp.pan;
+      gain = clamp(0.66 / (1 + Math.max(0, sp.distance - 4) * 0.042), 0.05, 0.66);
+    }
+
+    const ctx = this.ctx;
+    const t = ctx.currentTime + 0.002;
+    const dur = 0.70;
+    const p = rand(0.96, 1.04);
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    const out = this._gain(gain);
+    const send = this._gain(0.26);
+    panner.connect(out);
+    out.connect(this.sfxBus);
+    out.connect(send);
+    send.connect(this.reverb);
+
+    // Falling Doppler mortar whistle (1450Hz -> 420Hz)
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(1450 * p, t);
+    osc1.frequency.exponentialRampToValueAtTime(420 * p, t + dur);
+    const g1 = this._gain(0.0001);
+    g1.gain.setValueAtTime(0.0001, t);
+    g1.gain.exponentialRampToValueAtTime(0.40, t + dur * 0.80);
+    g1.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc1.connect(g1);
+    g1.connect(panner);
+
+    // Subtle harmonic air-flute overtone
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'triangle';
+    osc2.frequency.setValueAtTime(2900 * p, t);
+    osc2.frequency.exponentialRampToValueAtTime(840 * p, t + dur);
+    const g2 = this._gain(0.0001);
+    g2.gain.setValueAtTime(0.0001, t);
+    g2.gain.exponentialRampToValueAtTime(0.12, t + dur * 0.76);
+    g2.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc2.connect(g2);
+    g2.connect(panner);
+
+    // Falling wind shear hiss
+    let noiseSrc = null;
+    let bp = null;
+    let gN = null;
+    const nBuf = this.pinkBuffer || this.noiseBuffer;
+    if (nBuf) {
+      noiseSrc = ctx.createBufferSource();
+      noiseSrc.buffer = nBuf;
+      noiseSrc.loop = true;
+      bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = 1.6;
+      bp.frequency.setValueAtTime(2400 * p, t);
+      bp.frequency.exponentialRampToValueAtTime(720 * p, t + dur);
+      gN = this._gain(0.0001);
+      gN.gain.setValueAtTime(0.0001, t);
+      gN.gain.exponentialRampToValueAtTime(0.34, t + dur * 0.84);
+      gN.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      noiseSrc.connect(bp);
+      bp.connect(gN);
+      gN.connect(panner);
+      noiseSrc.start(t, Math.random() * Math.max(0.01, nBuf.duration - 0.2));
+      noiseSrc.stop(t + dur + 0.04);
+    }
+
+    osc1.onended = () => {
+      try {
+        osc1.disconnect();
+        g1.disconnect();
+        osc2.disconnect();
+        g2.disconnect();
+        if (noiseSrc) noiseSrc.disconnect();
+        if (bp) bp.disconnect();
+        if (gN) gN.disconnect();
+        panner.disconnect();
+        out.disconnect();
+        send.disconnect();
+      } catch {
+        /* noop */
+      }
+    };
+
+    osc1.start(t);
+    osc2.start(t);
+    osc1.stop(t + dur + 0.04);
+    osc2.stop(t + dur + 0.04);
+  }
+
+  playTierUp() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime + 0.002;
+    // Crisp ascending 2-note Gun Game promotion chime
+    this._osc('triangle', 659.25, 665, t, 0.11, 0.15, this.uiBus, 0.002);
+    this._osc('sine', 1318.5, 1330, t, 0.095, 0.10, this.uiBus, 0.002);
+    this._noiseBand(t, 0.022, 'bandpass', 2200, 3.2, 0.10, this.uiBus, 0.001);
+    this._osc('triangle', 987.77, 1002, t + 0.092, 0.18, 0.17, this.uiBus, 0.002);
+    this._osc('sine', 1975.5, 1995, t + 0.092, 0.16, 0.11, this.uiBus, 0.002);
+    this._noiseBand(t + 0.092, 0.024, 'bandpass', 3100, 3.6, 0.11, this.uiBus, 0.001);
   }
 
   /* ----------------------------- Industrial ambience ----------------------------- */

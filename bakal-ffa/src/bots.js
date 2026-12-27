@@ -164,6 +164,7 @@ function getFeet(c, out) {
 
 function createNoopTag() {
   const fill = { style: { width: '100%' } };
+  const badge = { textContent: '' };
   return {
     el: {
       className: 'bot-tag',
@@ -171,6 +172,7 @@ function createNoopTag() {
       classList: { add() {}, remove() {}, toggle() {} },
     },
     fill,
+    badge,
   };
 }
 
@@ -185,6 +187,9 @@ export class BotManager {
     this.gameMode = 'ffa';
     this.difficultyKey = 'regular';
     this.diff = DIFFICULTY.regular;
+    this.nemesisName = null;
+    this.leaderName = null;
+    this.uavActive = false;
     this.bots = [];
     this.spawnCursor = 0;
     const hasWin = typeof window !== 'undefined';
@@ -205,20 +210,23 @@ export class BotManager {
       ctx.scene.add(model.group);
       let tagEl;
       let tagFill;
+      let tagBadge;
       if (hasDom) {
         tagEl = document.createElement('div');
         tagEl.className = 'bot-tag';
         tagEl.style.setProperty('--bot-color', def.color);
-        tagEl.innerHTML = `<div class="bot-tag-spot" aria-hidden="true">▼</div><div class="bot-tag-name"><i class="bot-tag-dot"></i><span>${def.name}</span><em class="bot-tag-role"></em></div><div class="bot-tag-bar"><div class="bot-tag-fill"></div></div>`;
+        tagEl.innerHTML = `<div class="bot-tag-spot" aria-hidden="true">▼</div><div class="bot-tag-name"><i class="bot-tag-dot"></i><span>${def.name}</span><em class="bot-tag-role"></em><span class="bot-tag-badge"></span></div><div class="bot-tag-bar"><div class="bot-tag-fill"></div></div>`;
         ctx.tagsEl.appendChild(tagEl);
         tagFill = tagEl.querySelector('.bot-tag-fill');
+        tagBadge = tagEl.querySelector('.bot-tag-badge');
       } else {
         const noop = createNoopTag();
         tagEl = noop.el;
         tagFill = noop.fill;
+        tagBadge = noop.badge;
       }
       const bot = {
-        def, index: i, model, tagEl, tagFill,
+        def, index: i, model, tagEl, tagFill, tagBadge, lastBadgeText: '',
         weaponId: weapon.id, weaponName: weapon.name, weapon,
         wStats: null, weaponMeta: null,
         team: null,
@@ -330,8 +338,22 @@ export class BotManager {
       }
       bot.spottedTimer = 0;
       bot.spottedBy = null;
-      if (bot.tagEl) bot.tagEl.classList.remove('is-spotted');
+      if (bot.tagEl) bot.tagEl.classList.remove('is-spotted', 'is-uav', 'is-nemesis', 'is-leader');
+      if (bot.tagBadge) bot.tagBadge.textContent = '';
+      bot.lastBadgeText = '';
     }
+  }
+
+  setNemesis(name) {
+    this.nemesisName = name ? String(name) : null;
+  }
+
+  setLeader(name) {
+    this.leaderName = name ? String(name) : null;
+  }
+
+  setUavReveal(on) {
+    this.uavActive = !!on;
   }
 
   isEnemy(a, b) {
@@ -377,14 +399,14 @@ export class BotManager {
         bot.spottedTimer = 0;
         bot.spottedBy = null;
         bot.model.flash.visible = false;
-        bot.tagEl.classList.remove('is-visible', 'is-spotted');
+        bot.tagEl.classList.remove('is-visible', 'is-spotted', 'is-uav', 'is-nemesis', 'is-leader');
       }
     }
   }
 
   setTagsVisible(v) {
     this.tagsEnabled = v;
-    if (!v) for (const bot of this.bots) bot.tagEl.classList.remove('is-visible');
+    if (!v) for (const bot of this.bots) bot.tagEl.classList.remove('is-visible', 'is-uav');
   }
 
   /**
@@ -427,6 +449,9 @@ export class BotManager {
   }
 
   resetMatch() {
+    this.nemesisName = null;
+    this.leaderName = null;
+    this.uavActive = false;
     const player = this.ctx.getPlayer();
     const used = new Set();
     this.bots.forEach((bot, i) => {
@@ -459,13 +484,15 @@ export class BotManager {
       bot.flinch = 0;
       bot.tagLosTimer = 0;
       bot.lastTagTx = '';
+      bot.lastBadgeText = '';
       bot.lastSeenTime = -99;
       bot.model.body.rotation.set(0, 0, 0);
       bot.model.body.position.set(0, 0, 0);
       bot.model.upper.rotation.set(0, 0, 0);
       bot.model.group.visible = true;
       bot.tagFill.style.width = '100%';
-      bot.tagEl.classList.remove('is-visible', 'is-hit', 'is-low', 'is-spotted');
+      if (bot.tagBadge) bot.tagBadge.textContent = '';
+      bot.tagEl.classList.remove('is-visible', 'is-hit', 'is-low', 'is-spotted', 'is-uav', 'is-nemesis', 'is-leader');
       // Spread the squad across spawn points (team-biased in Conquest)
       const pts = this.ctx.world.spawnPoints;
       let best = pts[(i * 2 + 3) % pts.length];
@@ -585,7 +612,7 @@ export class BotManager {
    * Apply damage from any source. Returns { hit, killed, hp }.
    * attacker is a combatant ({ kind: 'player' }) or { kind: 'bot', bot }.
    */
-  damageBot(bot, amount, attacker = null, { headshot = false, hitDir = null, weaponName = null, grenade = false, explosiveBarrel = false } = {}) {
+  damageBot(bot, amount, attacker = null, { headshot = false, hitDir = null, weaponName = null, grenade = false, explosiveBarrel = false, barrage = false } = {}) {
     if (!bot.alive) return { hit: false, killed: false, hp: 0 };
     if (bot.spawnShield > 0) return { hit: false, killed: false, hp: bot.hp, shielded: true };
     bot.hp = Math.max(0, bot.hp - amount);
@@ -658,9 +685,9 @@ export class BotManager {
       bot.path = [];
       bot.flashTimer = 0;
       bot.model.flash.visible = false;
-      bot.tagEl.classList.remove('is-visible', 'is-hit');
+      bot.tagEl.classList.remove('is-visible', 'is-hit', 'is-uav');
       const resolvedWeaponName = weaponName || (attacker && attacker.weaponName) || null;
-      if (this.ctx.onBotDeath) this.ctx.onBotDeath(bot, attacker, { headshot, weaponName: resolvedWeaponName, grenade: !!grenade, explosiveBarrel: !!explosiveBarrel });
+      if (this.ctx.onBotDeath) this.ctx.onBotDeath(bot, attacker, { headshot, weaponName: resolvedWeaponName, grenade: !!grenade, explosiveBarrel: !!explosiveBarrel, barrage: !!barrage });
       return { hit: true, killed: true, hp: 0 };
     }
     return { hit: true, killed: false, hp: bot.hp };
@@ -915,7 +942,7 @@ export class BotManager {
 
   _updateTags(dt = 0.016) {
     if (!this.tagsEnabled) {
-      for (const bot of this.bots) bot.tagEl.classList.remove('is-visible');
+      for (const bot of this.bots) bot.tagEl.classList.remove('is-visible', 'is-uav');
       return;
     }
     const cam = this.ctx.camera;
@@ -926,7 +953,7 @@ export class BotManager {
     for (const bot of this.bots) {
       const el = bot.tagEl;
       if (!bot.alive) {
-        el.classList.remove('is-visible', 'is-spotted');
+        el.classList.remove('is-visible', 'is-spotted', 'is-uav');
         continue;
       }
       if (bot.spottedTimer > 0) {
@@ -936,18 +963,28 @@ export class BotManager {
       const isSpotted = bot.spottedTimer > 0;
       el.classList.toggle('is-spotted', isSpotted);
       const isAlly = this.gameMode === 'conquest' && bot.team === 'blue';
+      const isNemesis = !isAlly && !!this.nemesisName && bot.def.name === this.nemesisName;
+      const isLeader = !isAlly && !isNemesis && !!this.leaderName && bot.def.name === this.leaderName;
+      el.classList.toggle('is-nemesis', isNemesis);
+      el.classList.toggle('is-leader', isLeader);
+      const badgeText = isNemesis ? 'NEMESIS' : isLeader ? '★ LEADER' : '';
+      if (bot.lastBadgeText !== badgeText) {
+        bot.lastBadgeText = badgeText;
+        if (bot.tagBadge) bot.tagBadge.textContent = badgeText;
+      }
 
       _head.set(bot.pos.x, bot.pos.y + 2.03, bot.pos.z);
       const dist = _origin.distanceTo(_head);
       if (dist > (isAlly ? 48 : 46)) {
-        el.classList.remove('is-visible');
+        el.classList.remove('is-visible', 'is-uav');
         continue;
       }
       _proj.copy(_head).project(cam);
       if (_proj.z < -1 || _proj.z > 1 || Math.abs(_proj.x) > 1.08 || Math.abs(_proj.y) > 1.08) {
-        el.classList.remove('is-visible');
+        el.classList.remove('is-visible', 'is-uav');
         continue;
       }
+      let uavReveal = false;
       if (!isAlly && !isSpotted) {
         bot.tagLosTimer -= dt;
         if (bot.tagLosTimer <= 0) {
@@ -956,8 +993,12 @@ export class BotManager {
           bot.tagHasLos = !smokeBlocked && hasLineOfSight(_origin, _head, this.colliders);
         }
         if (!bot.tagHasLos) {
-          el.classList.remove('is-visible');
-          continue;
+          if (this.uavActive && dist <= 46) {
+            uavReveal = true;
+          } else {
+            el.classList.remove('is-visible', 'is-uav');
+            continue;
+          }
         }
       }
       const px = (_proj.x * 0.5 + 0.5) * w;
@@ -968,6 +1009,7 @@ export class BotManager {
         el.style.transform = tx;
       }
       el.classList.add('is-visible');
+      el.classList.toggle('is-uav', uavReveal);
       el.classList.toggle('is-hit', bot.tagHit > 0);
       el.classList.toggle('is-low', bot.hp <= 32);
     }

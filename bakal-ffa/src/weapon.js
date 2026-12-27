@@ -9,6 +9,53 @@ import { mergeRigidMeshes } from './bake.js';
    --------------------------------------------------------------------------- */
 
 const MAT_CACHE = new WeakMap();
+const MAT_BASELINES = new WeakMap();
+const FINISH_MAT_KEYS = ['steel', 'steelDark', 'steelWorn', 'wood', 'woodEdge', 'polymer', 'tanRail', 'sightTip'];
+
+const FINISH_PRESETS = {
+  factory: null,
+  cobalt: {
+    steel: { color: 0x4e6e94, metalness: 0.90, roughness: 0.26, envMapIntensity: 1.68 },
+    steelDark: { color: 0x25374d, metalness: 0.88, roughness: 0.30, envMapIntensity: 1.42 },
+    steelWorn: { color: 0x9ab8d8, metalness: 0.95, roughness: 0.18, envMapIntensity: 1.85 },
+    tanRail: { color: 0x39516d, metalness: 0.84, roughness: 0.32, envMapIntensity: 1.40 },
+    polymer: { color: 0x263240, metalness: 0.18, roughness: 0.58, envMapIntensity: 0.72 },
+    wood: { color: 0x7b7874, metalness: 0.06, roughness: 0.46, envMapIntensity: 0.65 },
+    woodEdge: { color: 0x3b3d42, metalness: 0.04, roughness: 0.54, envMapIntensity: 0.48 },
+    sightTip: { color: 0xb8e6ff, emissive: 0x1a5f99, emissiveIntensity: 0.55 },
+  },
+  crimson: {
+    steel: { color: 0x8e3328, metalness: 0.88, roughness: 0.28, envMapIntensity: 1.65 },
+    steelDark: { color: 0x3a1c19, metalness: 0.84, roughness: 0.36, envMapIntensity: 1.32 },
+    steelWorn: { color: 0xd98a52, metalness: 0.94, roughness: 0.20, envMapIntensity: 1.85 },
+    tanRail: { color: 0x6b2c22, metalness: 0.82, roughness: 0.34, envMapIntensity: 1.40 },
+    wood: { color: 0x45271d, metalness: 0.05, roughness: 0.48, envMapIntensity: 0.55 },
+    woodEdge: { color: 0x26130e, metalness: 0.04, roughness: 0.56, envMapIntensity: 0.42 },
+    polymer: { color: 0x2b1918, metalness: 0.16, roughness: 0.62, envMapIntensity: 0.60 },
+    sightTip: { color: 0xffc88a, emissive: 0x8a3210, emissiveIntensity: 0.55 },
+  },
+  gold: {
+    steel: { color: 0xdba93a, metalness: 0.94, roughness: 0.22, envMapIntensity: 1.85 },
+    steelWorn: { color: 0xffdf7a, metalness: 0.97, roughness: 0.16, envMapIntensity: 2.0 },
+    steelDark: { color: 0x3b311e, metalness: 0.88, roughness: 0.28, envMapIntensity: 1.55 },
+    tanRail: { color: 0x9b7a2c, metalness: 0.92, roughness: 0.24, envMapIntensity: 1.75 },
+    wood: { color: 0x5c361d, metalness: 0.06, roughness: 0.36, envMapIntensity: 0.78 },
+    woodEdge: { color: 0x331b0d, metalness: 0.04, roughness: 0.46, envMapIntensity: 0.55 },
+    polymer: { color: 0x231f18, metalness: 0.20, roughness: 0.55, envMapIntensity: 0.72 },
+    sightTip: { color: 0xfff0b3, emissive: 0x8a6412, emissiveIntensity: 0.55 },
+  },
+  obsidian: {
+    steel: { color: 0x1e232c, metalness: 0.95, roughness: 0.16, envMapIntensity: 2.0 },
+    steelDark: { color: 0x0d1016, metalness: 0.93, roughness: 0.20, envMapIntensity: 1.85 },
+    steelWorn: { color: 0x62738a, metalness: 0.97, roughness: 0.13, envMapIntensity: 2.15 },
+    tanRail: { color: 0x171b23, metalness: 0.92, roughness: 0.20, envMapIntensity: 1.80 },
+    wood: { color: 0x22242a, metalness: 0.12, roughness: 0.38, envMapIntensity: 0.85 },
+    woodEdge: { color: 0x14161b, metalness: 0.10, roughness: 0.44, envMapIntensity: 0.65 },
+    polymer: { color: 0x12151a, metalness: 0.24, roughness: 0.42, envMapIntensity: 0.92 },
+    sightTip: { color: 0xffb266, emissive: 0xff6b1a, emissiveIntensity: 0.9, roughness: 0.28, metalness: 0.1 },
+  },
+};
+
 function matSet(textures) {
   const cached = MAT_CACHE.get(textures);
   if (cached) return cached;
@@ -38,6 +85,19 @@ function matSet(textures) {
     fiberSight: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.55, 2.2, 0.42), toneMapped: false }),
     scopeLens: new THREE.MeshStandardMaterial({ color: 0x101c28, roughness: 0.08, metalness: 0.92, envMapIntensity: 1.8 }),
   };
+  const baseline = {};
+  for (const key of FINISH_MAT_KEYS) {
+    const mat = M[key];
+    baseline[key] = {
+      color: mat.color.clone(),
+      metalness: mat.metalness,
+      roughness: mat.roughness,
+      emissive: mat.emissive.clone(),
+      emissiveIntensity: mat.emissiveIntensity,
+      envMapIntensity: mat.envMapIntensity,
+    };
+  }
+  MAT_BASELINES.set(M, baseline);
   MAT_CACHE.set(textures, M);
   return M;
 }
@@ -1257,6 +1317,8 @@ export class WeaponRig {
     camera.add(this.root);
 
     this.weaponId = 'akm';
+    this.materials = matSet(textures);
+    this.finishId = 'factory';
     this.viewModels = {};
     this.showModels = {};
     for (const id of Object.keys(BUILDERS)) {
@@ -1376,6 +1438,45 @@ export class WeaponRig {
 
   setFireMode(mode) {
     this.fireMode = mode === 'single' ? 'single' : 'auto';
+  }
+
+  getFinish() {
+    return this.finishId;
+  }
+
+  setFinish(finishId = 'factory') {
+    const id = Object.prototype.hasOwnProperty.call(FINISH_PRESETS, finishId) ? finishId : 'factory';
+    const M = this.materials;
+    const baseline = M ? MAT_BASELINES.get(M) : null;
+    if (M && baseline) {
+      for (const key of FINISH_MAT_KEYS) {
+        const mat = M[key];
+        const b = baseline[key];
+        if (!mat || !b) continue;
+        mat.color.copy(b.color);
+        mat.metalness = b.metalness;
+        mat.roughness = b.roughness;
+        mat.emissive.copy(b.emissive);
+        mat.emissiveIntensity = b.emissiveIntensity;
+        mat.envMapIntensity = b.envMapIntensity;
+      }
+      const preset = FINISH_PRESETS[id];
+      if (preset) {
+        for (const key of FINISH_MAT_KEYS) {
+          const ov = preset[key];
+          const mat = M[key];
+          if (!ov || !mat) continue;
+          if (ov.color !== undefined) mat.color.setHex(ov.color);
+          if (ov.metalness !== undefined) mat.metalness = ov.metalness;
+          if (ov.roughness !== undefined) mat.roughness = ov.roughness;
+          if (ov.emissive !== undefined) mat.emissive.setHex(ov.emissive);
+          if (ov.emissiveIntensity !== undefined) mat.emissiveIntensity = ov.emissiveIntensity;
+          if (ov.envMapIntensity !== undefined) mat.envMapIntensity = ov.envMapIntensity;
+        }
+      }
+    }
+    this.finishId = id;
+    return this.finishId;
   }
 
   pulseShellLoad() {

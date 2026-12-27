@@ -26,6 +26,7 @@ const TRACER_CAP = 28;
 const DECAL_CAP_PER_MAT = 24;
 const CASING_CAP = 28;
 const EXPLOSION_CAP = 6;
+const ARTILLERY_RING_CAP = 4;
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 
@@ -389,6 +390,75 @@ export class Effects {
     scene.add(this.blastCoreMesh);
     this.explosionCursor = 0;
     this.activeExplosions = 0;
+
+    /* ----------------------------- Pooled Artillery Warning Rings (+0 idle draw calls) ----------------------------- */
+    const warnGeo = new THREE.RingGeometry(0.18, 1.0, 40, 4);
+    warnGeo.rotateX(-Math.PI / 2);
+    const warnPos = warnGeo.attributes.position;
+    const warnCols = new Float32Array(warnPos.count * 3);
+    for (let i = 0; i < warnPos.count; i++) {
+      const wx = warnPos.getX(i);
+      const wz = warnPos.getZ(i);
+      const r = Math.hypot(wx, wz);
+      const ang = Math.atan2(wz, wx);
+      let cr = 0;
+      let cg = 0;
+      let cb = 0;
+      if (r >= 0.80) {
+        const t = Math.max(0, Math.min(1, (r - 0.80) / 0.20));
+        const edge = Math.sin(t * Math.PI);
+        const notch = 0.72 + 0.28 * Math.max(0, Math.cos(ang * 8));
+        cr = (0.94 * edge + 0.26 * t) * notch;
+        cg = (0.36 * edge + 0.14 * t * t) * notch;
+        cb = 0.08 * edge * notch;
+      } else if (r <= 0.36) {
+        const t = Math.max(0, Math.min(1, (r - 0.18) / 0.18));
+        const core = Math.sin(t * Math.PI);
+        cr = 0.96 * core;
+        cg = 0.56 * core;
+        cb = 0.14 * core;
+      } else {
+        const u = (r - 0.36) / 0.44;
+        const wash = 0.18 + 0.22 * u * u;
+        cr = wash * 0.95;
+        cg = wash * 0.20;
+        cb = wash * 0.04;
+      }
+      warnCols[i * 3] = cr;
+      warnCols[i * 3 + 1] = cg;
+      warnCols[i * 3 + 2] = cb;
+    }
+    warnGeo.setAttribute('color', new THREE.BufferAttribute(warnCols, 3));
+    this.artilleryRings = [];
+    for (let i = 0; i < ARTILLERY_RING_CAP; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+        fog: false,
+      });
+      const m = new THREE.Mesh(warnGeo, mat);
+      m.visible = false;
+      m.frustumCulled = false;
+      m.renderOrder = 7;
+      scene.add(m);
+      this.artilleryRings.push({
+        mesh: m,
+        mat,
+        active: false,
+        pos: new THREE.Vector3(),
+        t: 0,
+        dur: 0.85,
+        radius: 4.2,
+      });
+    }
+    this.artilleryRingCursor = 0;
+    this.activeArtilleryRings = 0;
   }
 
   setMuzzleParent(parent) {
@@ -791,6 +861,78 @@ export class Effects {
     }
   }
 
+  /** Pooled crimson-amber ground warning ring for incoming Foundry Barrage mortar shells (+0 idle draw calls). */
+  artilleryWarning(pos, radius = 4.2, duration = 0.85) {
+    if (!pos) return;
+    const px = Number.isFinite(pos.x) ? pos.x : 0;
+    const py = Number.isFinite(pos.y) ? pos.y : 0;
+    const pz = Number.isFinite(pos.z) ? pos.z : 0;
+    const rad = Number.isFinite(radius) && radius > 0.1 ? radius : 4.2;
+    const dur = Number.isFinite(duration) && duration > 0.05 ? duration : 0.85;
+
+    const idx = this.artilleryRingCursor;
+    this.artilleryRingCursor = (this.artilleryRingCursor + 1) % ARTILLERY_RING_CAP;
+    const r = this.artilleryRings[idx];
+    if (!r.active) this.activeArtilleryRings++;
+    r.active = true;
+    r.pos.set(px, Math.max(py, 0.04) + 0.06, pz);
+    r.t = 0;
+    r.dur = dur;
+    r.radius = rad;
+
+    r.mesh.position.copy(r.pos);
+    r.mesh.scale.set(rad * 1.04, 1, rad * 1.04);
+    r.mesh.rotation.y = 0;
+    r.mat.color.setRGB(1.85, 1.45, 1.0);
+    r.mat.opacity = 0.9;
+    r.mesh.visible = true;
+  }
+
+  /** Celebratory golden/amber spark burst on kills and headshots (reuses existing spark ParticlePool, +0 draw calls). */
+  killBurst(pos, isHeadshot = false) {
+    if (!pos) return;
+    const px = Number.isFinite(pos.x) ? pos.x : 0;
+    const py = (Number.isFinite(pos.y) ? pos.y : 0) + (isHeadshot ? 0.12 : 0.0);
+    const pz = Number.isFinite(pos.z) ? pos.z : 0;
+
+    const count = isHeadshot ? 26 : 16;
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const elev = isHeadshot ? rnd(0.18, 1.28) : rnd(0.05, 1.05);
+      const sp = isHeadshot ? rnd(3.0, 9.2) : rnd(2.1, 6.6);
+      const c = Math.cos(elev);
+      const vx = Math.cos(ang) * c * sp;
+      const vy = Math.sin(elev) * sp + (isHeadshot ? rnd(1.0, 2.8) : rnd(0.5, 1.6));
+      const vz = Math.sin(ang) * c * sp;
+      if (isHeadshot && i < 10) {
+        // Radiant white-gold crown sparks
+        this.sparks.spawn(
+          px + rnd(-0.08, 0.08),
+          py + rnd(-0.06, 0.10),
+          pz + rnd(-0.08, 0.08),
+          vx, vy, vz,
+          rnd(0.28, 0.66),
+          3.4, rnd(2.55, 2.95), rnd(1.05, 1.45),
+          8.5, 1.2
+        );
+      } else {
+        // Rich molten-gold / foundry amber sparks
+        this.sparks.spawn(
+          px + rnd(-0.1, 0.1),
+          py + rnd(-0.08, 0.1),
+          pz + rnd(-0.1, 0.1),
+          vx, vy, vz,
+          isHeadshot ? rnd(0.26, 0.62) : rnd(0.20, 0.50),
+          isHeadshot ? 3.05 : 2.7,
+          isHeadshot ? rnd(1.85, 2.35) : rnd(1.45, 1.95),
+          isHeadshot ? rnd(0.32, 0.58) : rnd(0.24, 0.48),
+          isHeadshot ? 8.8 : 9.4,
+          isHeadshot ? 1.25 : 1.4
+        );
+      }
+    }
+  }
+
   ejectShell(position, cameraQuat, inheritVel = null, shellColor = 'brass') {
     const idx = this.casingCursor;
     this.casingCursor = (this.casingCursor + 1) % CASING_CAP;
@@ -956,6 +1098,33 @@ export class Effects {
       }
     }
 
+    // Pooled artillery barrage ground warning rings
+    if (this.activeArtilleryRings > 0) {
+      let aliveRings = 0;
+      for (let i = 0; i < ARTILLERY_RING_CAP; i++) {
+        const r = this.artilleryRings[i];
+        if (!r.active) continue;
+        r.t += dt;
+        const u = r.t / r.dur;
+        if (u >= 1) {
+          r.active = false;
+          r.mesh.visible = false;
+          r.mat.opacity = 0;
+          continue;
+        }
+        aliveRings++;
+        const pulse = 0.5 + 0.5 * Math.sin(r.t * 28);
+        const s = Math.max(0.25, r.radius * (1.04 - 0.42 * u * u + 0.055 * Math.sin(r.t * 26)));
+        r.mesh.scale.set(s, 1, s);
+        r.mesh.rotation.y = r.t * 0.95;
+        const fadeIn = u < 0.08 ? u / 0.08 : 1;
+        const intensity = (1.55 + u * 1.15) * (0.76 + 0.34 * pulse);
+        r.mat.color.setRGB(intensity, intensity * (0.76 + 0.14 * u), intensity * (0.48 + 0.18 * u));
+        r.mat.opacity = fadeIn * (0.78 + 0.22 * pulse);
+      }
+      this.activeArtilleryRings = aliveRings;
+    }
+
     this.sparks.update(dt);
     this.smoke.update(dt);
 
@@ -1034,6 +1203,16 @@ export class Effects {
     if (this.blastCoreMesh.instanceColor) this.blastCoreMesh.instanceColor.needsUpdate = true;
     this.blastRingMesh.visible = false;
     this.blastCoreMesh.visible = false;
+
+    for (let i = 0; i < ARTILLERY_RING_CAP; i++) {
+      const r = this.artilleryRings[i];
+      r.active = false;
+      r.t = 0;
+      r.mesh.visible = false;
+      r.mat.opacity = 0;
+    }
+    this.activeArtilleryRings = 0;
+    this.artilleryRingCursor = 0;
 
     for (const key of Object.keys(this.decalBatches)) {
       const batch = this.decalBatches[key];

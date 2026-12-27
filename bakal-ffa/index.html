@@ -24,6 +24,8 @@
         <div id="damage-flash" class="damage-flash"></div>
         <div id="low-health" class="low-health"></div>
         <div id="suppression-fx" class="suppression-fx" aria-hidden="true"></div>
+        <div id="adrenaline-fx" class="adrenaline-fx" aria-hidden="true"></div>
+        <div id="damage-numbers" class="damage-numbers" aria-hidden="true"></div>
 
         <section class="hud-topleft">
           <div class="radar-shell">
@@ -42,6 +44,7 @@
             </div>
             <div class="vitals-bottom"><span id="hp-status">COMBAT READY</span><span id="streak-value">STREAK 0</span></div>
           </div>
+          <div id="contracts-hud" class="contracts-hud is-hidden" aria-label="Active match contracts"></div>
         </section>
 
         <section class="hud-topcenter">
@@ -65,6 +68,16 @@
               <div class="cq-track"><div id="cq-red-fill" class="cq-fill" style="width:100%"></div></div>
               <b id="cq-red-tickets">150</b>
             </div>
+          </div>
+          <div id="gungame-bar" class="gungame-bar is-hidden" aria-label="Gun Game weapon escalation">
+            <div class="gg-pips">
+              <span class="gg-pip is-current" data-tier="0"><b>1</b>AKM</span>
+              <span class="gg-pip" data-tier="1"><b>2</b>M416</span>
+              <span class="gg-pip" data-tier="2"><b>3</b>MP5</span>
+              <span class="gg-pip" data-tier="3"><b>4</b>12G</span>
+              <span class="gg-pip" data-tier="4"><b>5</b>.308</span>
+            </div>
+            <div id="gg-tier-label" class="gg-tier-label">TIER 1/5 // 0/2 KILLS</div>
           </div>
         </section>
 
@@ -91,6 +104,10 @@
           <div class="cap-label"><b id="cap-sector">A</b><span id="cap-status">CAPTURING NORTH FOUNDRY</span></div>
           <div class="cap-track"><div id="cap-fill" class="cap-fill"></div></div>
         </div>
+        <div id="combo-meter" class="combo-meter is-hidden" aria-hidden="true">
+          <div class="combo-head"><b id="combo-mult">×1.5</b><span>COMBO</span></div>
+          <div class="combo-track"><div id="combo-fill" class="combo-fill"></div></div>
+        </div>
         <div id="score-feed" class="score-feed" aria-hidden="true"></div>
 
         <div id="scope-overlay" class="scope-overlay" aria-hidden="true">
@@ -116,6 +133,12 @@
           </svg>
         </div>
 
+        <div id="medal-tray" class="medal-tray" aria-live="polite"></div>
+        <div id="rankup-banner" class="rankup-banner" aria-live="polite">
+          <div class="rankup-kicker">RANK UP</div>
+          <div id="rankup-title" class="rankup-title">RANK 02 // OPERATIVE</div>
+          <div id="rankup-sub" class="rankup-sub">PROMOTION CONFIRMED // FOUNDRY CLEARANCE</div>
+        </div>
         <div id="kill-banner" class="kill-banner"></div>
         <div id="streak-banner" class="streak-banner"></div>
         <div id="pickup-toast" class="pickup-toast" aria-live="polite"></div>
@@ -142,6 +165,7 @@
             <span><kbd>G</kbd> FRAG</span>
             <span><kbd>X</kbd> SMOKE</span>
             <span><kbd>E</kbd> SPOT</span>
+            <span><kbd>V</kbd> STREAK</span>
             <span><kbd>SHIFT</kbd> SPRINT</span>
             <span><kbd>C</kbd> CROUCH</span>
             <span><kbd>SPACE</kbd> JUMP</span>
@@ -150,6 +174,14 @@
         </div>
 
         <div class="hud-bottomright">
+          <div id="streak-dock" class="streak-dock" aria-label="Killstreak rewards">
+            <div id="streak-action" class="streak-action is-hidden"></div>
+            <div class="streak-pips">
+              <span id="sp-uav" class="streak-pip" data-streak="3"><b>3</b>UAV</span>
+              <span id="sp-overdrive" class="streak-pip" data-streak="5"><b>5</b>STIM</span>
+              <span id="sp-barrage" class="streak-pip" data-streak="7"><b>7</b>BARRAGE</span>
+            </div>
+          </div>
           <div class="slots-row">
             <div id="grenade-chip" class="grenade-chip" aria-label="Frag grenades">
               <span class="grenade-key">G</span>
@@ -224,6 +256,17 @@
             <svg viewBox="0 0 32 32" class="brand-mark" aria-hidden="true"><path d="M16 2 29 9.5v13L16 30 3 22.5v-13L16 2Zm0 4.2L7 11v10l9 5.2 9-5.2V11l-9-4.8Zm-4.6 5.3h9.2v2.6h-3.1v6.8h-3v-6.8h-3.1v-2.6Z" fill="currentColor"/></svg>
             <span>BAKAL WORKS</span><i>//</i><span>COMBAT SIM 07</span>
           </div>
+          <div id="menu-rank-badge" class="menu-rank-badge" aria-label="Operator rank and XP">
+            <span class="mrb-emblem" aria-hidden="true">★</span>
+            <span class="mrb-rank">
+              <b id="menu-rank-num">RANK 01</b>
+              <span id="menu-rank-title">RECRUIT</span>
+            </span>
+            <span class="mrb-xp-wrap">
+              <span class="mrb-xp-track"><i id="menu-xp-fill" class="mrb-xp-fill" style="width: 0%"></i></span>
+              <small id="menu-xp-text">0 / 400 XP</small>
+            </span>
+          </div>
           <button id="menu-fullscreen" class="icon-btn" type="button" aria-label="Toggle fullscreen" title="Fullscreen">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></svg>
             <span>FULLSCREEN</span>
@@ -260,9 +303,10 @@
             <div class="settings-panel" aria-label="Match settings">
               <div class="setting-row mode-row">
                 <div class="setting-label"><span>GAME MODE</span></div>
-                <div class="segmented segmented-2" id="mode-group" role="group" aria-label="Game mode">
+                <div class="segmented segmented-3" id="mode-group" role="group" aria-label="Game mode">
                   <button type="button" data-mode="ffa" class="is-active">FFA // SOLO</button>
-                  <button type="button" data-mode="conquest">CONQUEST // 3-FLAG</button>
+                  <button type="button" data-mode="conquest">CONQUEST</button>
+                  <button type="button" data-mode="gungame">GUN GAME</button>
                 </div>
               </div>
               <div class="setting-row toggles-row">
@@ -312,6 +356,20 @@
                 <div><b id="weapon-card-caliber">7.62×39</b><span>CALIBER</span></div>
                 <div><b id="weapon-card-rpm">600</b><span>ROUNDS / MIN</span></div>
                 <div><b id="weapon-card-mag">30</b><span>ROUND MAG</span></div>
+              </div>
+              <div id="weapon-mastery-row" class="weapon-mastery-row">
+                <div class="wm-head">
+                  <span class="wm-lv">MASTERY LV <b id="weapon-mastery-lv">1</b></span>
+                  <span id="weapon-mastery-kills" class="wm-kills">0/5 KILLS</span>
+                </div>
+                <div class="wm-track"><div id="weapon-mastery-fill" class="wm-fill" style="width: 0%"></div></div>
+              </div>
+              <div id="weapon-finish-selector" class="weapon-finish-selector" role="group" aria-label="Weapon mastery finish">
+                <button type="button" data-finish="factory" class="is-active" title="Factory Issue (Lv 1)"><i style="--sw: #5f6874"></i><span>STD</span></button>
+                <button type="button" data-finish="cobalt" class="is-locked" title="Cobalt Steel (5 Kills)"><i style="--sw: #3d7ab8"></i><span>CBL</span></button>
+                <button type="button" data-finish="crimson" class="is-locked" title="Crimson Forge (15 Kills)"><i style="--sw: #c43e2b"></i><span>CRM</span></button>
+                <button type="button" data-finish="gold" class="is-locked" title="Gold Bakal (30 Kills)"><i style="--sw: #e5b842"></i><span>GLD</span></button>
+                <button type="button" data-finish="obsidian" class="is-locked" title="Obsidian Chrome (50 Kills)"><i style="--sw: #1c2028"></i><span>OBS</span></button>
               </div>
               <div class="weapon-note" id="weapon-card-note"><i></i> Full-auto 7.62 punch. Heavy alloy report and raw recoil — control the climb.</div>
             </div>
@@ -382,6 +440,13 @@
                   <button type="button" data-fps-hud="on">ON</button>
                 </div>
               </div>
+              <div class="setting-cell">
+                <div class="setting-label"><span>DAMAGE NUMBERS</span></div>
+                <div class="segmented segmented-2" id="dmg-num-group" role="group" aria-label="Damage numbers">
+                  <button type="button" data-dmg-num="on" class="is-active">ON</button>
+                  <button type="button" data-dmg-num="off">OFF</button>
+                </div>
+              </div>
             </div>
             <div class="setting-row toggles-row pause-crosshair-row">
               <div class="setting-cell">
@@ -425,7 +490,7 @@
           <p id="end-subtitle" class="end-subtitle">The yard is yours. For now.</p>
           <div class="end-grid">
             <div class="end-panel">
-              <div class="panel-heading"><span>FINAL STANDINGS</span><span class="panel-tag">FFA // 07</span></div>
+              <div class="panel-heading"><span>FINAL STANDINGS</span><span class="panel-tag" id="end-panel-tag">FFA // 07</span></div>
               <div id="end-standings" class="end-standings"></div>
             </div>
             <div class="end-panel">
@@ -433,6 +498,7 @@
               <div id="end-stats" class="end-stats"></div>
             </div>
           </div>
+          <div id="end-xp-strip" class="end-xp-strip is-hidden" aria-label="Match progression summary"></div>
           <div id="career-stats" class="career-stats is-hidden" aria-label="Lifetime career record"></div>
           <div class="end-actions">
             <button id="btn-rematch" class="btn btn-primary" type="button">

@@ -16,6 +16,9 @@ const escHtml = (s) =>
 const RIFLE_ICON = `<svg viewBox="0 0 34 14" aria-hidden="true"><path d="M1 6.2h7.6l2.2-2.1h10.4l2.3 2.1h8.2v2.1h-6.6l-1.2 2.2h-3.2l-1.1-2.2h-4.3l-2 5.3h-3.2l1.9-5.3H1V6.2Z" fill="currentColor"/></svg>`;
 const GRENADE_ICON = `<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M7 2h4v2h1.6l1 1.4-1.2.9-.7-.9H11v1.1A5.2 5.2 0 0 1 14 11.2 5 5 0 1 1 4 11.2 5.2 5.2 0 0 1 7 6.5V2Zm2 6.2a3.1 3.1 0 1 0 0 6.2 3.1 3.1 0 0 0 0-6.2Z" fill="currentColor"/></svg>`;
 const BARREL_ICON = `<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 2h9v1.8H13v2.5h.6v1.4H13v2.6h.6v1.4H13v2.5h.5V16h-9v-1.8H5v-2.5h-.6v-1.4H5V7.7h-.6V6.3H5V3.8h-.5V2Zm1.8 5.2v3.6h5.4V7.2H6.3Z" fill="currentColor"/></svg>`;
+const MEDAL_STAR_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.4 9.95 5.4l4.35.63-3.15 3.07.74 4.33L8 11.38l-3.89 2.05.74-4.33L1.7 6.03l4.35-.63L8 1.4Z" fill="currentColor"/></svg>`;
+const MEDAL_CHEVRON_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.4 13.8 7l-1.35 1.55L8 5.05 3.55 8.55 2.2 7 8 2.4Zm0 5.1 5.8 4.6-1.35 1.55L8 10.15l-4.45 3.5L2.2 12.1 8 7.5Z" fill="currentColor"/></svg>`;
+const MEDAL_DANGER_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 14.5 8 8 14.5 1.5 8 8 1.5Zm0 3.1L4.6 8 8 11.4 11.4 8 8 4.6Zm0 1.8L9.6 8 8 9.6 6.4 8 8 6.4Z" fill="currentColor"/></svg>`;
 const STREAK_WORDS = ['', '', '', 'KILLING SPREE', 'RAMPAGE', 'UNSTOPPABLE', 'BAKAL NA BAKAL'];
 
 const CROSSHAIR_STYLES = new Set(['default', 'dot', 'cross']);
@@ -28,6 +31,7 @@ const CROSSHAIR_COLORS = {
 const PICKUP_KINDS = new Set(['health', 'armor', 'ammo', 'drop']);
 const DMG_ARC_POOL_SIZE = 8;
 const DMG_ARC_DURATION = 0.9;
+const DMG_NUM_POOL_SIZE = 16;
 const DMG_ARC_SVG = `<svg class="dmg-arc" viewBox="-120 -120 240 240" aria-hidden="true"><path d="M -36 -84 A 91 91 0 0 1 36 -84 L 26 -72 A 76 76 0 0 0 -26 -72 Z" fill="rgba(255, 58, 36, 0.92)"/><path d="M -11 -91 L 0 -106 L 11 -91 Z" fill="#ff7354"/></svg>`;
 
 const RESPAWN_TIPS = [
@@ -86,12 +90,42 @@ export class HUD {
       B: $('cq-flag-B'),
       C: $('cq-flag-C'),
     };
+    this.gungameBar = $('gungame-bar');
+    this.ggPips = Array.from(document.querySelectorAll('#gungame-bar .gg-pip'));
+    this.ggTierLabel = $('gg-tier-label');
     this.captureBar = $('capture-bar');
     this.capSector = $('cap-sector');
     this.capStatus = $('cap-status');
     this.capFill = $('cap-fill');
     this.scoreFeed = $('score-feed');
     this.suppressionFx = $('suppression-fx');
+    this.adrenalineFx = $('adrenaline-fx');
+    this.damageNumbers = $('damage-numbers');
+    this.medalTray = $('medal-tray');
+    this.rankupBanner = $('rankup-banner');
+    this.rankupTitle = $('rankup-title');
+    this.rankupSub = $('rankup-sub');
+    this.comboMeter = $('combo-meter');
+    this.comboMult = $('combo-mult');
+    this.comboFill = $('combo-fill');
+    this.contractsHud = $('contracts-hud');
+    this.streakDock = $('streak-dock');
+    this.streakAction = $('streak-action');
+    this.streakPips = {
+      uav: $('sp-uav'),
+      overdrive: $('sp-overdrive'),
+      barrage: $('sp-barrage'),
+    };
+    this.menuRankBadge = $('menu-rank-badge');
+    this.menuRankNum = $('menu-rank-num');
+    this.menuRankTitle = $('menu-rank-title');
+    this.menuXpFill = $('menu-xp-fill');
+    this.menuXpText = $('menu-xp-text');
+    this.weaponMasteryLv = $('weapon-mastery-lv');
+    this.weaponMasteryKills = $('weapon-mastery-kills');
+    this.weaponMasteryFill = $('weapon-mastery-fill');
+    this.weaponFinishButtons = Array.from(document.querySelectorAll('#weapon-finish-selector button[data-finish]'));
+    this.endXpStrip = $('end-xp-strip');
     this.weaponMode = $('weapon-mode-text');
     this.hudCaliber = $('hud-caliber');
     this.hudRpm = $('hud-rpm');
@@ -129,6 +163,7 @@ export class HUD {
     this.endKicker = $('end-kicker');
     this.endTitle = $('end-title');
     this.endSubtitle = $('end-subtitle');
+    this.endPanelTag = $('end-panel-tag');
     this.endStandings = $('end-standings');
     this.endStats = $('end-stats');
     this.careerStats = $('career-stats');
@@ -147,6 +182,7 @@ export class HUD {
     this._startTimer = null;
     this._bannerTimer = null;
     this._streakTimer = null;
+    this._rankupTimer = null;
     this._hitTimer = null;
     this._crossTimer = null;
     this._radarTime = -1;
@@ -154,6 +190,8 @@ export class HUD {
     this._radarBgCanvas = this._buildRadarBg();
     this._radarRimCanvas = this._buildRadarRim();
     this._dmgArcs = this._buildDamageArcPool();
+    this._dmgNums = this._buildDamageNumberPool();
+    this._dmgNumCursor = 0;
   }
 
   _buildDamageArcPool() {
@@ -169,6 +207,30 @@ export class HUD {
       pool.push({ el, active: false, angle: 0, age: 0, duration: DMG_ARC_DURATION, intensity: 1 });
     }
     return pool;
+  }
+
+  _buildDamageNumberPool() {
+    const pool = [];
+    if (!this.damageNumbers) return pool;
+    this.damageNumbers.replaceChildren();
+    for (let i = 0; i < DMG_NUM_POOL_SIZE; i++) {
+      const el = document.createElement('div');
+      el.className = 'dmg-num';
+      this.damageNumbers.appendChild(el);
+      pool.push({ el, timer: null });
+    }
+    return pool;
+  }
+
+  clearDamageNumbers() {
+    for (let i = 0; i < this._dmgNums.length; i++) {
+      const s = this._dmgNums[i];
+      clearTimeout(s.timer);
+      s.timer = null;
+      s.el.className = 'dmg-num';
+      s.el.style.left = '-999px';
+      s.el.style.top = '-999px';
+    }
   }
 
   _buildRadarBg() {
@@ -249,8 +311,29 @@ export class HUD {
   resetForMatch() {
     this.clearFeed();
     this.clearDamageIndicators();
+    this.clearDamageNumbers();
     this.killBanner.classList.remove('is-active', 'has-multi');
     this.streakBanner.classList.remove('is-active');
+    clearTimeout(this._rankupTimer);
+    if (this.rankupBanner) this.rankupBanner.classList.remove('is-active');
+    if (this.medalTray) this.medalTray.replaceChildren();
+    if (this.comboMeter) this.comboMeter.classList.add('is-hidden');
+    if (this.comboMeter) this.comboMeter.classList.remove('is-hot');
+    if (this.comboFill) this.comboFill.style.width = '0%';
+    if (this.adrenalineFx) this.adrenalineFx.style.opacity = '0';
+    if (this.streakAction) {
+      this.streakAction.className = 'streak-action is-hidden';
+      this.streakAction.textContent = '';
+    }
+    for (const pip of Object.values(this.streakPips)) {
+      if (pip) pip.classList.remove('is-earned', 'is-active');
+    }
+    for (let i = 0; i < this.ggPips.length; i++) {
+      this.ggPips[i].classList.toggle('is-done', false);
+      this.ggPips[i].classList.toggle('is-current', i === 0);
+    }
+    if (this.ggTierLabel) this.ggTierLabel.textContent = 'TIER 1/5 // 0/2 KILLS';
+    if (this.endXpStrip) this.endXpStrip.classList.add('is-hidden');
     this.hitmarker.classList.remove('is-active', 'is-head', 'is-kill');
     this.crosshair.classList.remove('is-hit', 'is-head');
     this.crosshair.style.opacity = '';
@@ -515,22 +598,54 @@ export class HUD {
 
   setGameMode(mode) {
     const isCq = mode === 'conquest';
-    this._gameMode = isCq ? 'conquest' : 'ffa';
+    const isGg = mode === 'gungame';
+    this._gameMode = isCq ? 'conquest' : isGg ? 'gungame' : 'ffa';
+    if (this.hud) this.hud.classList.toggle('has-mode-bar', isCq || isGg);
     if (this.conquestBar) this.conquestBar.classList.toggle('is-hidden', !isCq);
+    if (this.gungameBar) this.gungameBar.classList.toggle('is-hidden', !isGg);
     if (this.captureBar && !isCq) this.captureBar.classList.add('is-hidden');
     if (this.matchChip) {
       this.matchChip.innerHTML = isCq
         ? '<span class="chip-dot"></span> CONQUEST <i>//</i> 3-FLAG SECTOR CONTROL'
-        : '<span class="chip-dot"></span> FREE-FOR-ALL <i>//</i> SOLO DEATHMATCH';
+        : isGg
+          ? '<span class="chip-dot"></span> GUN GAME <i>//</i> ARSENAL ESCALATION'
+          : '<span class="chip-dot"></span> FREE-FOR-ALL <i>//</i> SOLO DEATHMATCH';
     }
-    if (this.timerLeftLabel) this.timerLeftLabel.textContent = isCq ? 'TICKETS' : 'FIRST TO';
-    if (this.timerLeftValue) this.timerLeftValue.textContent = isCq ? '150' : '20';
+    if (this.timerLeftLabel) this.timerLeftLabel.textContent = isCq ? 'TICKETS' : isGg ? 'TIER' : 'FIRST TO';
+    if (this.timerLeftValue) this.timerLeftValue.textContent = isCq ? '150' : isGg ? '1/5' : '20';
     if (this.timerRightLabel) this.timerRightLabel.textContent = isCq ? 'TEAM' : 'LEADER';
-    if (this.lbPanelTag) this.lbPanelTag.textContent = isCq ? 'CQ // 3v4' : 'FFA // 07';
-    if (this.sbMeta) this.sbMeta.textContent = isCq ? 'CONQUEST // 3-FLAG TICKET BATTLE' : 'FFA // FIRST TO 20';
-    if (this.matchStartKicker) this.matchStartKicker.textContent = isCq ? 'BAKAL WORKS // CONQUEST 3-FLAG' : 'BAKAL WORKS // FOUNDRY YARD';
-    if (this.matchStartTitle) this.matchStartTitle.textContent = isCq ? 'CAPTURE & HOLD SECTORS.' : 'NO ALLIES. NO MERCY.';
-    if (this.matchStartSub) this.matchStartSub.textContent = isCq ? 'BLEED RED TICKETS TO ZERO TO WIN' : 'FIRST TO 20 ELIMINATIONS WINS';
+    const modeTag = isCq ? 'CQ // 3v4' : isGg ? 'GG // 07' : 'FFA // 07';
+    if (this.lbPanelTag) this.lbPanelTag.textContent = modeTag;
+    if (this.endPanelTag) this.endPanelTag.textContent = modeTag;
+    if (this.sbMeta) {
+      this.sbMeta.textContent = isCq
+        ? 'CONQUEST // 3-FLAG TICKET BATTLE'
+        : isGg
+          ? 'GUN GAME // 5-TIER ARSENAL ESCALATION'
+          : 'FFA // FIRST TO 20';
+    }
+    if (this.matchStartKicker) {
+      this.matchStartKicker.textContent = isCq
+        ? 'BAKAL WORKS // CONQUEST 3-FLAG'
+        : isGg
+          ? 'BAKAL WORKS // GUN GAME'
+          : 'BAKAL WORKS // FOUNDRY YARD';
+    }
+    if (this.matchStartTitle) {
+      this.matchStartTitle.textContent = isCq
+        ? 'CAPTURE & HOLD SECTORS.'
+        : isGg
+          ? 'ESCALATE OR FALL.'
+          : 'NO ALLIES. NO MERCY.';
+    }
+    if (this.matchStartSub) {
+      this.matchStartSub.textContent = isCq
+        ? 'BLEED RED TICKETS TO ZERO TO WIN'
+        : isGg
+          ? '2 KILLS PER WEAPON // COMPLETE ALL 5 TIERS'
+          : 'FIRST TO 20 ELIMINATIONS WINS';
+    }
+    this._cache.ggKey = '';
   }
 
   updateConquest(objState) {
@@ -585,6 +700,349 @@ export class HUD {
         }
       }
     }
+  }
+
+  updateGunGame({ tier = 0, totalTiers = 5, tierKills = 0, killsPerTier = 2, weaponName = '' } = {}) {
+    const total = Math.max(1, Math.floor(Number(totalTiers) || 5));
+    const t = clamp(Math.floor(Number(tier) || 0), 0, total);
+    const tk = Math.max(0, Math.floor(Number(tierKills) || 0));
+    const kpt = Math.max(1, Math.floor(Number(killsPerTier) || 2));
+    const key = `${t}|${total}|${tk}|${kpt}|${weaponName || ''}`;
+    if (this._cache.ggKey === key) return;
+    this._cache.ggKey = key;
+
+    for (let i = 0; i < this.ggPips.length; i++) {
+      const pip = this.ggPips[i];
+      const idx = Number(pip.dataset.tier);
+      const tierIdx = Number.isFinite(idx) ? idx : i;
+      pip.classList.toggle('is-done', tierIdx < t);
+      pip.classList.toggle('is-current', tierIdx === t);
+    }
+    const dispTier = Math.min(t + 1, total);
+    if (this.ggTierLabel) {
+      this.ggTierLabel.textContent =
+        t >= total
+          ? `ALL ${total} TIERS CLEARED`
+          : `TIER ${dispTier}/${total} // ${tk}/${kpt} KILLS`;
+      if (weaponName) this.ggTierLabel.dataset.weapon = String(weaponName);
+    }
+    if (this.timerLeftValue) {
+      this.timerLeftValue.textContent = `${dispTier}/${total}`;
+    }
+  }
+
+  spawnDamageNumber(x, y, amount, kind = 'body') {
+    if (!this._dmgNums.length) return;
+    const nx = Number(x);
+    const ny = Number(y);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1920;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 1080;
+    if (nx < -40 || nx > vw + 40 || ny < -40 || ny > vh + 40) return;
+
+    const slot = this._dmgNums[this._dmgNumCursor];
+    this._dmgNumCursor = (this._dmgNumCursor + 1) % this._dmgNums.length;
+    clearTimeout(slot.timer);
+
+    const val = Math.max(1, Math.round(Number(amount) || 0));
+    const jx = (Math.random() - 0.5) * 18;
+    const jy = -6 + (Math.random() - 0.5) * 8;
+    const el = slot.el;
+    const k = String(kind || 'body');
+
+    el.textContent = String(val);
+    el.style.left = `${(nx + jx).toFixed(1)}px`;
+    el.style.top = `${(ny + jy).toFixed(1)}px`;
+    el.className = 'dmg-num';
+    if (k === 'head') el.classList.add('is-head');
+    else if (k === 'armor') el.classList.add('is-armor');
+    else if (k === 'blast') el.classList.add('is-blast');
+    el.dataset.kind = k;
+    void el.offsetWidth;
+    el.classList.add('is-pop');
+    slot.timer = setTimeout(() => {
+      el.classList.remove('is-pop');
+      slot.timer = null;
+    }, 740);
+  }
+
+  pushMedal(medal) {
+    if (!this.medalTray || !medal) return;
+    const tone = String(medal.tone || 'amber');
+    const toneCls = tone === 'gold' ? ' is-gold' : tone === 'blue' ? ' is-blue' : tone === 'danger' ? ' is-danger' : '';
+    const emblemSvg = tone === 'gold' ? MEDAL_STAR_SVG : tone === 'danger' ? MEDAL_DANGER_SVG : MEDAL_CHEVRON_SVG;
+    const xp = Math.max(0, Math.round(Number(medal.xp) || 0));
+    const badge = document.createElement('div');
+    badge.className = `medal-badge${toneCls}`;
+    badge.innerHTML = `<span class="medal-emblem">${emblemSvg}</span>
+      <span class="medal-copy">
+        <b class="medal-name">${escHtml(medal.name || 'MEDAL')}</b>
+        ${medal.desc ? `<small class="medal-desc">${escHtml(medal.desc)}</small>` : ''}
+      </span>
+      <span class="medal-xp">+${xp} XP</span>`;
+    this.medalTray.appendChild(badge);
+    while (this.medalTray.children.length > 3) {
+      this.medalTray.firstElementChild.remove();
+    }
+    setTimeout(() => badge.isConnected && badge.classList.add('is-fade'), 2600);
+    setTimeout(() => badge.isConnected && badge.remove(), 2960);
+  }
+
+  showRankUp(rankObj) {
+    if (!this.rankupBanner || !rankObj) return;
+    clearTimeout(this._rankupTimer);
+    const lv = Math.max(1, Math.floor(Number(rankObj.level) || 1));
+    const title = String(rankObj.title || 'OPERATIVE').toUpperCase();
+    if (this.rankupTitle) {
+      this.rankupTitle.textContent = `RANK ${pad2(lv)} // ${title}`;
+    }
+    if (this.rankupSub) {
+      this.rankupSub.textContent = rankObj.sub
+        ? String(rankObj.sub)
+        : rankObj.badge
+          ? `INSIGNIA // ${String(rankObj.badge).toUpperCase()}`
+          : 'PROMOTION CONFIRMED // FOUNDRY CLEARANCE';
+    }
+    this.rankupBanner.classList.remove('is-active');
+    void this.rankupBanner.offsetWidth;
+    this.rankupBanner.classList.add('is-active');
+    this._rankupTimer = setTimeout(() => {
+      if (this.rankupBanner) this.rankupBanner.classList.remove('is-active');
+      this._rankupTimer = null;
+    }, 3200);
+  }
+
+  updateCombo(mult = 1, frac = 0) {
+    if (!this.comboMeter) return;
+    const m = Number(mult) || 1;
+    const f = clamp(Number(frac) || 0, 0, 1);
+    const active = m > 1.01 && f > 0.001;
+    if (this._cache.comboActive !== active) {
+      this._cache.comboActive = active;
+      this.comboMeter.classList.toggle('is-hidden', !active);
+    }
+    if (!active) return;
+    const mStr = `×${m.toFixed(1)}`;
+    if (this._cache.comboMult !== mStr) {
+      this._cache.comboMult = mStr;
+      if (this.comboMult) this.comboMult.textContent = mStr;
+      this.comboMeter.classList.toggle('is-hot', m >= 2.5);
+    }
+    const pct = `${(f * 100).toFixed(1)}%`;
+    if (this._cache.comboFill !== pct) {
+      this._cache.comboFill = pct;
+      if (this.comboFill) this.comboFill.style.width = pct;
+    }
+  }
+
+  updateStreakDock({ streak = 0, uavTimer = 0, overdriveTimer = 0, readyReward = null, barrageActive = false } = {}) {
+    const st = Math.max(0, Math.floor(Number(streak) || 0));
+    const uav = Math.max(0, Number(uavTimer) || 0);
+    const ov = Math.max(0, Number(overdriveTimer) || 0);
+    const ready = readyReward || null;
+    const bar = !!barrageActive;
+
+    const uavPip = this.streakPips.uav;
+    if (uavPip) {
+      uavPip.classList.toggle('is-earned', st >= 3 || uav > 0.05);
+      uavPip.classList.toggle('is-active', uav > 0.05);
+    }
+    const ovPip = this.streakPips.overdrive;
+    if (ovPip) {
+      ovPip.classList.toggle('is-earned', st >= 5 || ready === 'overdrive' || ov > 0.05);
+      ovPip.classList.toggle('is-active', ov > 0.05 || ready === 'overdrive');
+    }
+    const barPip = this.streakPips.barrage;
+    if (barPip) {
+      barPip.classList.toggle('is-earned', st >= 7 || ready === 'barrage' || bar);
+      barPip.classList.toggle('is-active', bar || ready === 'barrage');
+    }
+
+    if (this.streakAction) {
+      let html = '';
+      let tone = '';
+      if (ready === 'barrage') {
+        html = '<kbd>V</kbd> BARRAGE READY';
+        tone = 'is-danger';
+      } else if (ready === 'overdrive') {
+        html = '<kbd>V</kbd> OVERDRIVE READY';
+        tone = 'is-gold';
+      } else if (bar) {
+        html = 'BARRAGE INBOUND';
+        tone = 'is-danger';
+      } else if (ov > 0.05) {
+        html = `OVERDRIVE ${ov.toFixed(1)}s`;
+        tone = 'is-gold';
+      } else if (uav > 0.05) {
+        html = `UAV SWEEP ${uav.toFixed(1)}s`;
+        tone = 'is-uav';
+      }
+      const actionKey = `${tone}|${html}`;
+      if (this._cache.streakAction !== actionKey) {
+        this._cache.streakAction = actionKey;
+        if (!html) {
+          this.streakAction.className = 'streak-action is-hidden';
+          this.streakAction.textContent = '';
+        } else {
+          this.streakAction.className = `streak-action ${tone}`;
+          this.streakAction.innerHTML = html;
+        }
+      }
+    }
+
+    if (this.adrenalineFx) {
+      const adren = ov > 0 ? 0.65 : st >= 3 ? Math.min(0.28, (st - 2) * 0.09) : 0;
+      const adrenStr = adren > 0.01 ? adren.toFixed(2) : '0';
+      if (this._cache.adren !== adrenStr) {
+        this._cache.adren = adrenStr;
+        this.adrenalineFx.style.opacity = adrenStr;
+      }
+    }
+  }
+
+  updateContracts(contracts) {
+    if (!this.contractsHud) return;
+    if (!Array.isArray(contracts) || !contracts.length) {
+      if (this._cache.contractsKey !== '') {
+        this._cache.contractsKey = '';
+        this.contractsHud.classList.add('is-hidden');
+      }
+      return;
+    }
+    const list = contracts.slice(0, 3);
+    const key = list
+      .map((c) => `${c.id ?? ''}|${c.progress ?? 0}|${c.target ?? 1}|${c.completed ? 1 : 0}|${c.label ?? ''}|${c.rewardXp ?? 0}`)
+      .join(';');
+    if (this._cache.contractsKey === key) return;
+    this._cache.contractsKey = key;
+
+    let doneCount = 0;
+    const rowsHtml = list
+      .map((c) => {
+        const tgt = Math.max(1, Number(c.target) || 1);
+        const prog = clamp(Math.floor(Number(c.progress) || 0), 0, tgt);
+        const done = !!c.completed || prog >= tgt;
+        if (done) doneCount++;
+        const pct = clamp((prog / tgt) * 100, 0, 100).toFixed(1);
+        return `<div class="ctr-row${done ? ' is-done' : ''}">
+          <div class="ctr-top">
+            <span class="ctr-label">${escHtml(c.label || 'CONTRACT')}</span>
+            <b class="ctr-prog">${done ? 'DONE' : `${prog}/${tgt}`}</b>
+          </div>
+          <div class="ctr-track"><div class="ctr-fill" style="width:${pct}%"></div></div>
+        </div>`;
+      })
+      .join('');
+
+    this.contractsHud.innerHTML = `<div class="ctr-header"><span>CONTRACTS</span><small>${doneCount}/${list.length}</small></div>
+      <div class="ctr-list">${rowsHtml}</div>`;
+    this.contractsHud.classList.remove('is-hidden');
+  }
+
+  updateMenuProgression(summary, activeWeaponId, finishesList) {
+    if (!summary || typeof summary !== 'object') return;
+    const rank = summary.rank || summary.rankInfo || {
+      level: 1,
+      title: 'RECRUIT',
+      xp: Number(summary.xp) || 0,
+      nextXp: 400,
+      progressFrac: 0,
+      isMax: false,
+    };
+    const lv = Math.max(1, Math.floor(Number(rank.level) || 1));
+    const xpVal = Math.max(0, Math.floor(Number(rank.xp ?? summary.xp) || 0));
+    const nextXp = Math.max(1, Math.floor(Number(rank.nextXp) || 400));
+    const rankPct = clamp((Number(rank.progressFrac) || 0) * 100, 0, 100);
+
+    if (this.menuRankNum) this.menuRankNum.textContent = `RANK ${pad2(lv)}`;
+    if (this.menuRankTitle) this.menuRankTitle.textContent = String(rank.title || 'RECRUIT').toUpperCase();
+    if (this.menuXpFill) this.menuXpFill.style.width = `${rankPct.toFixed(1)}%`;
+    if (this.menuXpText) {
+      this.menuXpText.textContent = rank.isMax ? `${xpVal} XP // MAX` : `${xpVal} / ${nextXp} XP`;
+    }
+
+    const wid = activeWeaponId || 'akm';
+    const wmMap = summary.weaponMastery || {};
+    const wm = wmMap[wid] || {
+      level: 1,
+      kills: 0,
+      finishId: (summary.selectedFinishes && summary.selectedFinishes[wid]) || 'factory',
+      unlockedFinishes: ['factory'],
+      nextReqKills: 5,
+      progressFrac: 0,
+    };
+    const wmLv = Math.max(1, Math.floor(Number(wm.level) || 1));
+    const wmKills = Math.max(0, Math.floor(Number(wm.kills) || 0));
+    const nextReq = Number(wm.nextReqKills);
+    const hasNext = Number.isFinite(nextReq) && nextReq > 0;
+    const wmFrac = Number.isFinite(wm.progressFrac) ? wm.progressFrac : hasNext ? wmKills / nextReq : 1;
+
+    if (this.weaponMasteryLv) this.weaponMasteryLv.textContent = String(wmLv);
+    if (this.weaponMasteryKills) {
+      this.weaponMasteryKills.textContent = hasNext ? `${wmKills}/${Math.floor(nextReq)} KILLS` : `${wmKills} KILLS // MAX`;
+    }
+    if (this.weaponMasteryFill) {
+      this.weaponMasteryFill.style.width = `${clamp(wmFrac * 100, 0, 100).toFixed(1)}%`;
+    }
+
+    const unlocked = new Set(Array.isArray(wm.unlockedFinishes) ? wm.unlockedFinishes : ['factory']);
+    const activeFin = wm.finishId || (summary.selectedFinishes && summary.selectedFinishes[wid]) || 'factory';
+    const finishMeta = new Map();
+    if (Array.isArray(finishesList)) {
+      for (const f of finishesList) {
+        if (f && f.id) finishMeta.set(f.id, f);
+      }
+    }
+    for (const btn of this.weaponFinishButtons) {
+      const fid = btn.dataset.finish;
+      const isUnlocked = unlocked.has(fid);
+      const isActive = fid === activeFin;
+      btn.classList.toggle('is-locked', !isUnlocked);
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-pressed', String(isActive));
+      const meta = finishMeta.get(fid);
+      if (meta) {
+        const dot = btn.querySelector('i');
+        if (dot && meta.swatch) dot.style.setProperty('--sw', meta.swatch);
+        btn.title = isUnlocked
+          ? `${meta.name} (Unlocked)`
+          : `${meta.name} (${meta.reqKills} Kills to Unlock)`;
+      }
+    }
+  }
+
+  updateEndProgression({ rankInfo, matchXp = 0, matchMedals = [], completedContracts = [] } = {}) {
+    if (!this.endXpStrip) return;
+    if (!rankInfo || typeof rankInfo !== 'object') {
+      this.endXpStrip.classList.add('is-hidden');
+      return;
+    }
+    const lv = Math.max(1, Math.floor(Number(rankInfo.level) || 1));
+    const title = String(rankInfo.title || 'RECRUIT').toUpperCase();
+    const xpVal = Math.max(0, Math.floor(Number(rankInfo.xp) || 0));
+    const nextXp = Math.max(1, Math.floor(Number(rankInfo.nextXp) || 400));
+    const pct = clamp((Number(rankInfo.progressFrac) || 0) * 100, 0, 100).toFixed(1);
+    const xpSub = rankInfo.isMax ? `${xpVal} XP // MAX RANK` : `${xpVal} / ${nextXp} XP`;
+    const gained = Math.max(0, Math.round(Number(matchXp) || 0));
+    const medalsCount = Array.isArray(matchMedals) ? matchMedals.length : Math.max(0, Math.floor(Number(matchMedals) || 0));
+    const contractsCount = Array.isArray(completedContracts)
+      ? completedContracts.length
+      : Math.max(0, Math.floor(Number(completedContracts) || 0));
+
+    this.endXpStrip.innerHTML = `<div class="exp-rank">
+        <b>RANK ${pad2(lv)}</b>
+        <span>${escHtml(title)}</span>
+      </div>
+      <div class="exp-bar-wrap">
+        <div class="exp-bar-head"><span>CAREER PROGRESSION</span><b>${escHtml(xpSub)}</b></div>
+        <div class="exp-track"><div class="exp-fill" style="width:${pct}%"></div></div>
+      </div>
+      <div class="exp-pills">
+        <div class="exp-pill is-xp"><b>+${gained}</b><span>MATCH XP</span></div>
+        <div class="exp-pill"><b>${medalsCount}</b><span>MEDALS</span></div>
+        <div class="exp-pill"><b>${contractsCount}</b><span>CONTRACTS</span></div>
+      </div>`;
+    this.endXpStrip.classList.remove('is-hidden');
   }
 
   setSuppression(level = 0) {
@@ -1095,18 +1553,46 @@ export class HUD {
       ctx.stroke();
     }
 
-    // Rotating radar sweep
-    const sweep = (time * 1.15) % (Math.PI * 2);
+    // Rotating radar sweep (enhanced amber sonar cone when UAV sweep is active)
+    const uavActive = !!(extras && extras.uavActive);
+    const nemesisName = extras && extras.nemesisName ? String(extras.nemesisName) : '';
+    const sweep = (time * (uavActive ? 2.15 : 1.15)) % (Math.PI * 2);
     ctx.save();
     ctx.translate(C, C);
-    for (let i = 0; i < 16; i++) {
-      const a = sweep - i * 0.045;
-      ctx.strokeStyle = `rgba(255,170,86,${0.2 * (1 - i / 16)})`;
-      ctx.lineWidth = i === 0 ? 1.6 : 1;
+    if (uavActive) {
+      // Translucent amber UAV sonar cone
       ctx.beginPath();
       ctx.moveTo(0, 0);
-      ctx.lineTo(Math.cos(a) * R, Math.sin(a) * R);
+      ctx.arc(0, 0, R, sweep - 0.62, sweep);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(255, 186, 68, 0.16)';
+      ctx.fill();
+
+      // Expanding center sonar wave ring
+      const wave = (time * 0.85) % 1;
+      ctx.strokeStyle = `rgba(255, 198, 92, ${(0.34 * (1 - wave)).toFixed(3)})`;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(4, wave * R), 0, Math.PI * 2);
       ctx.stroke();
+
+      // Bright leading sweep ray
+      ctx.strokeStyle = 'rgba(255, 212, 110, 0.62)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(sweep) * R, Math.sin(sweep) * R);
+      ctx.stroke();
+    } else {
+      for (let i = 0; i < 16; i++) {
+        const a = sweep - i * 0.045;
+        ctx.strokeStyle = `rgba(255,170,86,${0.2 * (1 - i / 16)})`;
+        ctx.lineWidth = i === 0 ? 1.6 : 1;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * R, Math.sin(a) * R);
+        ctx.stroke();
+      }
     }
     ctx.restore();
 
@@ -1281,7 +1767,7 @@ export class HUD {
       }
     }
 
-    // Bot blips (team-colored in Conquest, pulsing diamond halo when spotted)
+    // Bot blips (team-colored in Conquest, pulsing diamond halo when spotted, UAV sonar rings & Nemesis reticle)
     for (let i = 0; i < bots.length; i++) {
       const bot = bots[i];
       if (!bot.alive) continue;
@@ -1300,6 +1786,17 @@ export class HUD {
       const bx = C + sx;
       const by = C + sy;
       const blipCol = (bot.combatant && bot.combatant.color) || bot.def.color;
+      const isEnemy = this._gameMode !== 'conquest' || bot.team !== 'blue';
+
+      if (uavActive && isEnemy) {
+        const ping = (time * 1.6 + i * 0.23) % 1;
+        ctx.globalAlpha = alpha * (0.48 * (1 - ping));
+        ctx.strokeStyle = '#ffca66';
+        ctx.lineWidth = 1.15;
+        ctx.beginPath();
+        ctx.arc(bx, by, 5.2 + ping * 7.8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       if (bot.spottedTimer > 0) {
         const sp = 0.5 + 0.5 * Math.sin(time * 14 + i);
         const dr = 6.6 + sp * 2.2;
@@ -1333,6 +1830,22 @@ export class HUD {
         ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.arc(bx, by, 5.6, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      if (nemesisName && isEnemy && bot.def && bot.def.name === nemesisName) {
+        const np = 0.5 + 0.5 * Math.sin(time * 10);
+        const nr = 7.4 + np * 1.4;
+        ctx.globalAlpha = alpha * (0.78 + np * 0.22);
+        ctx.strokeStyle = '#ff2e2e';
+        ctx.lineWidth = 1.45;
+        ctx.beginPath();
+        ctx.arc(bx, by, nr, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(bx - 5.2, by - 5.2);
+        ctx.lineTo(bx + 5.2, by + 5.2);
+        ctx.moveTo(bx + 5.2, by - 5.2);
+        ctx.lineTo(bx - 5.2, by + 5.2);
         ctx.stroke();
       }
       ctx.globalAlpha = 1;
