@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeRigidMeshes } from './bake.js';
+import { WEAPON_BY_ID } from './weapons-data.js';
 
 /* ---------------------------------------------------------------------------
    KALASAG-47 — an original, fully procedural AKM-inspired 7.62 rifle.
@@ -1310,6 +1311,16 @@ function stepSpring(val, vel, target, stiffness, damping, dt) {
   return [val + nextVel * dt, nextVel];
 }
 
+// Per-weapon inspect choreography: heavier guns turn slower and show more of the action.
+const INSPECT_PROFILES = {
+  akm: { dur: 1.0, roll: 0.55, yaw: 0.62, pitch: 0.1 },
+  m416: { dur: 0.95, roll: 0.52, yaw: 0.6, pitch: 0.09 },
+  mp5: { dur: 0.8, roll: 0.68, yaw: 0.7, pitch: 0.06 },
+  shotgun: { dur: 1.05, roll: 0.72, yaw: 0.5, pitch: 0.14 },
+  sniper: { dur: 1.2, roll: 0.38, yaw: 0.42, pitch: 0.06 },
+  default: { dur: 1.0, roll: 0.55, yaw: 0.62, pitch: 0.1 },
+};
+
 export class WeaponRig {
   constructor(camera, textures) {
     this.camera = camera;
@@ -1366,12 +1377,19 @@ export class WeaponRig {
 
     this.inspectActive = false;
     this.inspectT = 0;
-    this.inspectDur = 2.8;
+    this.inspectDur = 2.4;
 
     this.swayX = 0;
     this.swayY = 0;
+    this.swayTX = 0;
+    this.swayTY = 0;
+    this.swayVX = 0;
+    this.swayVY = 0;
     this.bobPhase = 0;
     this.bobAmp = 0;
+    this.heft = 1;
+    this.tacSprint = 0;
+    this.sprintExitT = 0;
     this.flash = 0;
     this.showcaseMode = false;
     this.time = 0;
@@ -1415,6 +1433,15 @@ export class WeaponRig {
     this.scopeBlendValue = 0;
     this.ads = 0;
     this.weaponId = nextId;
+    this.heft = (WEAPON_BY_ID[nextId] && WEAPON_BY_ID[nextId].heft) || 1;
+    this.swayX = 0;
+    this.swayY = 0;
+    this.swayTX = 0;
+    this.swayTY = 0;
+    this.swayVX = 0;
+    this.swayVY = 0;
+    this.tacSprint = 0;
+    this.sprintExitT = 0;
     this.swapT = instant ? 0 : this.swapDur;
     const d = this.viewRifle.userData;
     this.selectorAngle = this.fireMode === 'single' ? d.selSingle : d.selAuto;
@@ -1512,6 +1539,13 @@ export class WeaponRig {
     this.inspectT = 0;
     this.swayX = 0;
     this.swayY = 0;
+    this.swayTX = 0;
+    this.swayTY = 0;
+    this.swayVX = 0;
+    this.swayVY = 0;
+    this.tacSprint = 0;
+    this.sprintExitT = 0;
+    this._wasSprint = false;
     this.flash = 0;
     this.muzzleFlash.intensity = 0;
     for (const id of Object.keys(this.viewModels)) {
@@ -1551,12 +1585,13 @@ export class WeaponRig {
     this.triggerPull = 1;
     this.shots++;
     this.flash = 1;
-    this.muzzleFlash.intensity = 26 * clamp(pScale, 0.7, 1.45);
+    const fScale = spec && spec.flashScale ? spec.flashScale : 1;
+    this.muzzleFlash.intensity = 26 * clamp(pScale, 0.7, 1.45) * (0.75 + 0.35 * fScale);
   }
 
   onLand(impactSpeed = 5) {
     const strength = clamp(impactSpeed / 10, 0.2, 1.25);
-    this.landVel -= strength * 0.36;
+    this.landVel -= strength * 0.36 * (0.75 + 0.35 * this.heft);
   }
 
   startReload(duration = 2.45, isEmpty = true) {
@@ -1595,8 +1630,12 @@ export class WeaponRig {
   }
 
   addLook(dx, dy) {
-    this.swayX = clamp(this.swayX + dx * 0.00022, -0.05, 0.05);
-    this.swayY = clamp(this.swayY + dy * 0.00022, -0.04, 0.04);
+    // Heavier weapons swing further and trail the camera more before settling.
+    const k = 0.0003 * (0.82 + 0.42 * this.heft);
+    const limX = 0.072 * this.heft;
+    const limY = 0.056 * this.heft;
+    this.swayTX = clamp(this.swayTX + dx * k, -limX, limX);
+    this.swayTY = clamp(this.swayTY + dy * k, -limY, limY);
   }
 
   addMoveBob(amount) {
@@ -1618,7 +1657,7 @@ export class WeaponRig {
     return this.ads;
   }
 
-  update(dt, { adsTarget = 0, sprinting = false, moving = false, speed = 0, grounded = true, crouching = false, alive = true, strafe = 0 } = {}) {
+  update(dt, { adsTarget = 0, sprinting = false, tacSprinting = false, moving = false, speed = 0, grounded = true, crouching = false, alive = true, strafe = 0 } = {}) {
     this.time += dt;
     const d = this.viewRifle.userData;
 
@@ -1632,11 +1671,17 @@ export class WeaponRig {
       return;
     }
 
-    if (sprinting || adsTarget > 0.2 || !alive || this.reloadActive) this.inspectActive = false;
+    if (sprinting || tacSprinting || adsTarget > 0.2 || !alive || this.reloadActive) this.inspectActive = false;
 
     const adsGoal = alive && this.swapT <= 0 ? adsTarget : 0;
     this.ads += (adsGoal - this.ads) * (1 - Math.exp(-dt * (adsGoal > this.ads ? 14 : 10)));
-    this.sprint += ((sprinting ? 1 : 0) - this.sprint) * (1 - Math.exp(-dt * 9));
+    // Sprint blend: fast lower into a sprint, slower raise with a short settle dip coming out.
+    if (!this._wasSprint && sprinting && alive) this.sprintExitT = 0;
+    if (this._wasSprint && !sprinting && alive && this.sprint > 0.35) this.sprintExitT = 0.17;
+    this._wasSprint = sprinting;
+    if (this.sprintExitT > 0) this.sprintExitT = Math.max(0, this.sprintExitT - dt);
+    this.sprint += ((sprinting ? 1 : 0) - this.sprint) * (1 - Math.exp(-dt * (sprinting ? 11 : 8.5)));
+    this.tacSprint += ((tacSprinting ? 1 : 0) - this.tacSprint) * (1 - Math.exp(-dt * (tacSprinting ? 9.5 : 7.5)));
     this.lowered += ((alive ? 0 : 1) - this.lowered) * (1 - Math.exp(-dt * 8));
     if (this.swapT > 0) this.swapT = Math.max(0, this.swapT - dt);
 
@@ -1663,32 +1708,47 @@ export class WeaponRig {
     this.shellLoadPulse = Math.max(0, this.shellLoadPulse - dt * 4.5);
     this.triggerPull = Math.max(0, this.triggerPull - dt * 14);
     this.strafeTilt += (strafe - this.strafeTilt) * (1 - Math.exp(-dt * 8));
-    this.swayX += (0 - this.swayX) * (1 - Math.exp(-dt * 7.5));
-    this.swayY += (0 - this.swayY) * (1 - Math.exp(-dt * 7.5));
+    // Inertia sway: the weapon chases the look offset through an under-damped spring,
+    // so flicking the camera makes the barrel lag and settle like a held rifle.
+    const heft = this.heft;
+    const swayStiff = 150 / (0.72 + 0.45 * heft);
+    const swayDamp = 14 + 3.5 * heft;
+    this.swayVX += ((this.swayTX - this.swayX) * swayStiff - this.swayVX * swayDamp) * dt;
+    this.swayVY += ((this.swayTY - this.swayY) * swayStiff - this.swayVY * swayDamp) * dt;
+    this.swayX += this.swayVX * dt;
+    this.swayY += this.swayVY * dt;
+    this.swayTX *= Math.exp(-dt * 7.5);
+    this.swayTY *= Math.exp(-dt * 7.5);
     this.flash = Math.max(0, this.flash - dt * 18);
     this.muzzleFlash.intensity = this.flash * 26;
 
     const ads = smooth(clamp(this.ads, 0, 1));
     const sprint = smooth(clamp(this.sprint, 0, 1));
 
-    // Idle breathing + walk bob
-    const targetBob = moving && grounded ? clamp(speed / 5.5, 0.25, 1) * (1 - ads * 0.78) : 0;
+    // Idle breathing + walk bob, scaled by the weight of the weapon in hand.
+    const heftBob = 0.8 + 0.32 * heft;
+    const targetBob = moving && grounded ? clamp(speed / 5.5, 0.25, 1) * (1 - ads * 0.8) : 0;
     this.bobAmp += (targetBob - this.bobAmp) * (1 - Math.exp(-dt * 9));
-    this.bobPhase += dt * (5.6 + speed * 1.15) * (sprinting ? 1.12 : 1);
-    const bobX = Math.cos(this.bobPhase) * 0.0085 * this.bobAmp;
-    const bobY = Math.abs(Math.sin(this.bobPhase)) * 0.0075 * this.bobAmp;
-    const breath = Math.sin(this.time * 1.75) * 0.0024 * (1 - ads * 0.8);
+    this.bobPhase += dt * (5.6 + speed * 1.05) * (sprinting || tacSprinting ? 1.14 : 1);
+    const bobX = Math.cos(this.bobPhase) * 0.0085 * this.bobAmp * heftBob;
+    const bobY = Math.abs(Math.sin(this.bobPhase)) * 0.0075 * this.bobAmp * heftBob;
+    const bobRoll = Math.cos(this.bobPhase) * 0.0055 * this.bobAmp * heft;
+    const breath = Math.sin(this.time * 1.75) * 0.0024 * (0.75 + 0.4 * heft) * (1 - ads * 0.82);
+    const breathRoll = Math.sin(this.time * 1.12) * 0.0017 * (0.6 + 0.45 * heft) * (1 - ads * 0.86);
 
-    // Inspect choreography (KeyF)
+    // Inspect choreography (KeyF) — per-weapon profile, heavier guns turn slower.
     let insp = 0;
     let inspRoll = 0;
     let inspYaw = 0;
+    let inspPitch = 0;
     if (this.inspectActive) {
+      const iprof = INSPECT_PROFILES[this.weaponId] || INSPECT_PROFILES.default;
       this.inspectT += dt;
-      const ip = clamp(this.inspectT / this.inspectDur, 0, 1);
-      insp = smooth(clamp(ip / 0.18, 0, 1)) * (1 - smooth(clamp((ip - 0.82) / 0.18, 0, 1)));
-      inspRoll = Math.sin(clamp((ip - 0.08) / 0.84, 0, 1) * Math.PI * 2) * 0.55;
-      inspYaw = Math.sin(clamp((ip - 0.05) / 0.9, 0, 1) * Math.PI) * 0.62;
+      const ip = clamp(this.inspectT / (this.inspectDur * iprof.dur), 0, 1);
+      insp = smooth(clamp(ip / 0.16, 0, 1)) * (1 - smooth(clamp((ip - 0.82) / 0.18, 0, 1)));
+      inspRoll = Math.sin(clamp((ip - 0.08) / 0.84, 0, 1) * Math.PI * 2) * iprof.roll;
+      inspYaw = Math.sin(clamp((ip - 0.05) / 0.9, 0, 1) * Math.PI) * iprof.yaw;
+      inspPitch = Math.sin(clamp((ip - 0.1) / 0.8, 0, 1) * Math.PI) * iprof.pitch;
       if (ip >= 1) this.inspectActive = false;
     }
 
@@ -1960,7 +2020,8 @@ export class WeaponRig {
       rx -= settle * 1.3;
     }
 
-    // Sprint sweep
+    // Sprint sweep: normal sprint lifts the muzzle across the chest, tactical sprint
+    // drops the weapon into a deep low-ready carry.
     px = lerp(px, 0.15, sprint * 0.86);
     py = lerp(py, -0.255, sprint * 0.86);
     pz = lerp(pz, -0.42, sprint * 0.7);
@@ -1968,12 +2029,30 @@ export class WeaponRig {
     ry = lerp(ry, 0.58, sprint * 0.82);
     rz = lerp(rz, 0.23, sprint * 0.82);
 
+    const tac = smooth(clamp(this.tacSprint, 0, 1));
+    if (tac > 0.001) {
+      px = lerp(px, 0.23, tac);
+      py = lerp(py, -0.35, tac);
+      pz = lerp(pz, -0.4, tac);
+      rx = lerp(rx, -0.5, tac);
+      ry = lerp(ry, 0.92, tac);
+      rz = lerp(rz, 0.46, tac);
+    }
+
+    // Short dip as the weapon comes back up out of a sprint
+    if (this.sprintExitT > 0) {
+      const dip = Math.sin((this.sprintExitT / 0.17) * Math.PI);
+      py -= dip * 0.035;
+      rx -= dip * 0.09;
+    }
+
     // Crouch settles weapon gently
     if (crouching) py -= 0.006 * (1 - ads);
 
-    // Landing dip impulse
-    py += this.landOffset * 0.28;
-    rx -= this.landOffset * 0.45;
+    // Landing dip impulse, deeper for heavier guns
+    const heftKick = 0.72 + 0.4 * heft;
+    py += this.landOffset * 0.28 * heftKick;
+    rx -= this.landOffset * 0.45 * heftKick;
 
     // Reload pose
     if (reloadPose > 0) {
@@ -1987,22 +2066,23 @@ export class WeaponRig {
 
     // Weapon inspection pose
     if (insp > 0) {
-      px += insp * -0.09;
-      py += insp * 0.06;
-      pz += insp * 0.04;
+      px += insp * -0.1;
+      py += insp * 0.065;
+      pz += insp * 0.05;
       ry += inspYaw;
       rz += inspRoll;
-      rx += insp * 0.12;
+      rx += insp * 0.12 + inspPitch;
     }
 
-    // Strafe inertia tilt + look sway (reduced when aiming)
-    const swayMul = 1 - ads * 0.68;
-    rz += -this.strafeTilt * 0.032 * swayMul;
+    // Strafe inertia tilt + look sway (reduced when aiming) + bob/breath roll
+    const swayMul = 1 - ads * 0.72;
+    const heftSway = swayMul * (0.72 + 0.34 * heft);
+    rz += -this.strafeTilt * 0.032 * swayMul * (0.8 + 0.3 * heft) + bobRoll + breathRoll;
     px += -this.strafeTilt * 0.01 * swayMul;
-    ry += this.swayX * 1.1 * swayMul;
-    rx += this.swayY * 1.0 * swayMul;
-    rz += -this.strafeTilt * 0.002 - this.swayX * 0.7 * swayMul;
-    px += -this.swayX * 0.08 * swayMul;
+    ry += this.swayX * 1.3 * heftSway;
+    rx += this.swayY * 1.15 * heftSway;
+    rz += -this.strafeTilt * 0.002 - this.swayX * 0.85 * heftSway;
+    px += -this.swayX * 0.09 * heftSway;
 
     // Spring-driven firing kick: rearward push + muzzle rise + roll/yaw torque
     pz += this.kickZ * 0.58 * (1 - ads * 0.34);

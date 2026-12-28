@@ -481,6 +481,27 @@ export function createBotModel(def, indexOrTextures, texturesOrWeaponId, weaponI
   flash.visible = false;
   rifle.add(flash);
 
+  // Scope glint for the marksman rifle: a bright lens flare that blinks while
+  // the bot is scoped on a target, so players can read "sniper aiming at me".
+  let glint = null;
+  if (weaponId === 'sniper') {
+    const glintMat = new THREE.SpriteMaterial({
+      map: textures?.glow || textures?.flash || null,
+      color: new THREE.Color(2.8, 2.45, 1.75),
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+      fog: false,
+    });
+    glint = new THREE.Sprite(glintMat);
+    glint.scale.set(0.6, 0.6, 1);
+    glint.position.set(0, 0.126, -0.281);
+    glint.visible = false;
+    rifle.add(glint);
+  }
+
   // Collapse the character into just a few draw calls per operator:
   //   body+head+held weapon: cloth (vertex-coloured Lambert), rifle (vertex-
   //     coloured Standard), accent glow, goggle/optic lens = 4 meshes
@@ -514,6 +535,7 @@ export function createBotModel(def, indexOrTextures, texturesOrWeaponId, weaponI
     rifleBase,
     muzzle,
     flash,
+    glint,
     blob,
     head,
     accent,

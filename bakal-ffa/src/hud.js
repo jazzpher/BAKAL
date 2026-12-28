@@ -54,6 +54,8 @@ export class HUD {
     this.hpValue = $('hp-value');
     this.hpBar = $('hp-bar');
     this.hpStatus = $('hp-status');
+    this.staminaTrack = $('stamina-track');
+    this.staminaFill = $('stamina-fill');
     this.armorRow = $('armor-row');
     this.armorBar = $('armor-bar');
     this.armorValue = $('armor-value');
@@ -354,6 +356,11 @@ export class HUD {
     if (this.armorRow) this.armorRow.classList.remove('is-hit', 'is-break', 'has-armor');
     if (this.armorBar) this.armorBar.style.width = '0%';
     if (this.armorValue) this.armorValue.textContent = '0';
+    if (this.staminaFill) {
+      this.staminaFill.style.width = '100%';
+      this.staminaFill.classList.remove('is-low');
+    }
+    if (this.staminaTrack) this.staminaTrack.classList.remove('is-active');
     if (this.grenadeChip) this.grenadeChip.classList.remove('is-pulse', 'is-empty');
     if (this.smokeChip) this.smokeChip.classList.remove('is-pulse', 'is-empty');
     this._lastArmor = null;
@@ -1092,6 +1099,18 @@ export class HUD {
       if (this.armorRow) this.armorRow.classList.toggle('has-armor', armor > 0);
     }
 
+    // Tactical sprint stamina bar
+    if (this.staminaFill && this.staminaTrack) {
+      const st = clamp(Number.isFinite(ps.stamina) ? ps.stamina : 100, 0, 100);
+      const stPct = Math.round(st);
+      if (this._cache.stamina !== stPct) {
+        this._cache.stamina = stPct;
+        this.staminaFill.style.width = `${stPct}%`;
+        this.staminaFill.classList.toggle('is-low', st < 25);
+        this.staminaTrack.classList.toggle('is-active', stPct < 99 || !!ps.tacSprint);
+      }
+    }
+
     let status = 'COMBAT READY';
     let cls = '';
     if (!player.alive) {
@@ -1148,7 +1167,7 @@ export class HUD {
     }
   }
 
-  updateWeapon(player, ps, { adsAmount, sprinting, moving, reloadDuration, weapon = null, scopeBlend = 0 }) {
+  updateWeapon(player, ps, { adsAmount, sprinting, tacSprinting = false, moving, reloadDuration, weapon = null, scopeBlend = 0 }) {
     const magSize = weapon ? weapon.magSize : 30;
     const lowThresh = Math.max(1, Math.ceil(magSize * 0.2));
     if (this._cache.mag !== ps.mag) {
@@ -1196,6 +1215,7 @@ export class HUD {
     else if (ps.fireMode === 'bolt') baseMode = 'BOLT';
     let mode = baseMode;
     if (ps.reloading) mode = 'RELOAD';
+    else if (tacSprinting) mode = 'TAC SPRINT';
     else if (sprinting) mode = 'SPRINT';
     else if (adsAmount > 0.55) mode = `ADS · ${baseMode}`;
     else if (ps.crouching) mode = `CROUCH · ${baseMode}`;
@@ -1207,10 +1227,10 @@ export class HUD {
     // Dynamic crosshair gap reflecting live spread, stance, movement, and recoil kick
     const spd = Math.hypot(ps.velX || 0, ps.velZ || 0);
     const crouchMul = ps.crouching ? 0.72 : 1.0;
-    const moveGap = clamp(spd / 5.0, 0, 1) * 5.0 + (sprinting ? 7.5 : 0);
+    const moveGap = clamp(spd / 5.0, 0, 1) * 5.0 + (tacSprinting ? 11 : sprinting ? 7.5 : 0);
     const airGap = ps.onGround === false ? 9 : 0;
-    const recoilGap = Math.abs(ps.recoilVelPitch || 0) * 14 + (ps.bloom || 0) * 520;
-    const gap = Math.round(clamp((6 + recoilGap + moveGap + airGap) * crouchMul * (1 - adsAmount * 0.45), 3, 28));
+    const recoilGap = Math.abs(ps.recoilVelPitch || 0) * 14 + (ps.bloom || 0) * 760;
+    const gap = Math.round(clamp((6 + recoilGap + moveGap + airGap) * crouchMul * (1 - adsAmount * 0.45), 3, 30));
     const gapStr = `${gap}px`;
     if (this._cache.gap !== gapStr) {
       this._cache.gap = gapStr;
@@ -1218,6 +1238,7 @@ export class HUD {
     }
     this.crosshair.classList.toggle('is-ads', adsAmount > 0.55);
     this.crosshair.classList.toggle('is-sprint', sprinting);
+    this.crosshair.classList.toggle('is-tacsprint', tacSprinting);
     this.crosshair.classList.toggle('is-reloading', ps.reloading);
 
     // Optical scope overlay for sniper ADS

@@ -1123,6 +1123,34 @@ input[type='range']::-moz-range-thumb {
   box-shadow: 0 0 12px rgba(255, 75, 54, 0.45);
 }
 
+/* Tactical sprint stamina, tucked under the health bar */
+.stamina-track {
+  height: 3px;
+  margin: 0 0 6px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  transform: skewX(-12deg);
+  opacity: 0.45;
+  transition: opacity 0.2s ease;
+}
+
+.stamina-track.is-active {
+  opacity: 1;
+}
+
+.stamina-fill {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #5ad1ff, #b8f0ff);
+  box-shadow: 0 0 8px rgba(110, 210, 255, 0.45);
+  transition: width 0.08s linear, background 0.2s ease;
+}
+
+.stamina-fill.is-low {
+  background: linear-gradient(90deg, #ff8a3d, #ffc56e);
+  box-shadow: 0 0 8px rgba(255, 150, 70, 0.45);
+}
+
 .hp-ticks {
   position: absolute;
   inset: 0;
@@ -1526,6 +1554,10 @@ input[type='range']::-moz-range-thumb {
 
 .crosshair.is-sprint {
   opacity: 0.22;
+}
+
+.crosshair.is-tacsprint {
+  opacity: 0.1;
 }
 
 .crosshair.is-reloading {

@@ -399,6 +399,7 @@ export class BotManager {
         bot.spottedTimer = 0;
         bot.spottedBy = null;
         bot.model.flash.visible = false;
+        if (bot.model.glint) bot.model.glint.visible = false;
         bot.tagEl.classList.remove('is-visible', 'is-spotted', 'is-uav', 'is-nemesis', 'is-leader');
       }
     }
@@ -602,6 +603,7 @@ export class BotManager {
     bot.model.upper.rotation.set(0, 0, 0);
     bot.model.group.visible = true;
     bot.model.flash.visible = false;
+    if (bot.model.glint) bot.model.glint.visible = false;
     bot.tagFill.style.width = '100%';
     bot.tagEl.classList.remove('is-hit', 'is-low', 'is-spotted');
     this._applyTransform(bot);
@@ -685,6 +687,7 @@ export class BotManager {
       bot.path = [];
       bot.flashTimer = 0;
       bot.model.flash.visible = false;
+      if (bot.model.glint) bot.model.glint.visible = false;
       bot.tagEl.classList.remove('is-visible', 'is-hit', 'is-uav');
       const resolvedWeaponName = weaponName || (attacker && attacker.weaponName) || null;
       if (this.ctx.onBotDeath) this.ctx.onBotDeath(bot, attacker, { headshot, weaponName: resolvedWeaponName, grenade: !!grenade, explosiveBarrel: !!explosiveBarrel, barrage: !!barrage });
@@ -776,13 +779,16 @@ export class BotManager {
       const dy = _aim.y - _eye.y;
       const dz = _aim.z - _eye.z;
       const dist = Math.hypot(dx, dy, dz);
-      if (dist > maxPercept) continue;
+      // A scoped-in sniper flashes a visible glint, extending how far bots notice the player.
+      const glint = cand.kind === 'player' && cand.scoped && dist <= 62;
+      if (dist > maxPercept && !glint) continue;
       if (!hasLineOfSight(_eye, _aim, this.colliders)) continue;
       if (this.ctx.isBlockedBySmoke && this.ctx.isBlockedBySmoke(_eye, _aim)) continue;
       let score = dist * 0.55 + Math.random() * 3.5;
       if (bot.weaponId === 'sniper' && dist > 14) score -= 2.0;
       else if ((bot.weaponId === 'shotgun' || bot.weaponId === 'mp5') && dist < 14) score -= 3.0;
       if (cand.kind === 'bot' && cand.bot && cand.bot.spottedTimer > 0) score -= 4.0;
+      if (glint) score -= 2.5;
       if (bot.target === cand) score -= 5.5;
       if (recent === cand) score -= 11;
       if (cand.kind === 'player') score -= 2.2;
@@ -1031,6 +1037,7 @@ export class BotManager {
         bot.model.group.position.copy(bot.pos);
         bot.model.group.rotation.y = bot.yaw + Math.sin(this.time * 0.25 + bot.seed) * 0.035;
         bot.model.flash.visible = false;
+        if (bot.model.glint) bot.model.glint.visible = false;
         continue;
       }
 
@@ -1057,6 +1064,19 @@ export class BotManager {
       if (bot.flashTimer > 0) {
         bot.flashTimer -= dt;
         if (bot.flashTimer <= 0) bot.model.flash.visible = false;
+      }
+      // Sniper scope glint: blinks only while the marksman holds a bead on a visible target.
+      if (bot.model.glint) {
+        const glinting = bot.targetVisible && !!bot.target && bot.reactionTimer <= 0.35 && bot.state === 'engage';
+        if (glinting) {
+          bot.glintPhase = (bot.glintPhase || 0) + dt * 7.5;
+          bot.model.glint.visible = true;
+          bot.model.glint.material.opacity = 0.55 + 0.35 * Math.sin(bot.glintPhase);
+          const gs = 0.5 + 0.12 * Math.sin(bot.glintPhase * 0.5);
+          bot.model.glint.scale.set(gs, gs, 1);
+        } else if (bot.model.glint.visible) {
+          bot.model.glint.visible = false;
+        }
       }
 
       // Target validation + periodic perception

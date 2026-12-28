@@ -29,6 +29,7 @@ const EXPLOSION_CAP = 6;
 const ARTILLERY_RING_CAP = 4;
 
 const rnd = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 class ParticlePool {
   constructor(scene, texture, { capacity = 300, size = 0.09, blending = THREE.AdditiveBlending, depthWrite = false } = {}) {
@@ -467,11 +468,12 @@ export class Effects {
     this.flashGroup.position.set(0, 0, 0);
   }
 
-  muzzleFlash() {
+  muzzleFlash(scale = 1) {
     this.flashLife = 0.055;
     this.flashGroup.visible = true;
-    const s = rnd(0.82, 1.25);
+    const s = rnd(0.82, 1.25) * clamp(scale, 0.6, 1.7);
     this.flashStar.scale.set(0.23 * s, 0.23 * s, 1);
+    this.flashGlow.scale.set(0.46 * s, 0.46 * s, 1);
     this.flashStar.material.rotation = Math.random() * Math.PI * 2;
     this.flashStar.material.opacity = 1;
     this.flashGlow.material.opacity = 0.72;
@@ -496,19 +498,20 @@ export class Effects {
     }
   }
 
-  tracer(from, to) {
+  tracer(from, to, strength = 1) {
     const dist = from.distanceTo(to);
     if (dist < 1.2) return;
     const idx = this.tracerCursor;
     this.tracerCursor = (this.tracerCursor + 1) % TRACER_CAP;
     const t = this.tracerPool[idx];
+    const k = clamp(strength, 0.6, 1.5);
     t.active = true;
     t.from.copy(from);
     t.to.copy(to);
     t.t = 0;
-    t.len = Math.min(dist * 0.42, 7.5);
+    t.len = Math.min(dist * 0.42, 7.5) * (0.8 + 0.25 * k);
     t.dur = Math.max(0.035, Math.min(0.15, dist / 260));
-    _col.setRGB(2.4, 1.55, 0.72);
+    _col.setRGB(2.4 * (0.75 + 0.3 * k), 1.55 * (0.75 + 0.3 * k), 0.72 * (0.75 + 0.3 * k));
     this.tracerMesh.setColorAt(idx, _col);
     if (this.tracerMesh.instanceColor) this.tracerMesh.instanceColor.needsUpdate = true;
   }
@@ -549,7 +552,7 @@ export class Effects {
       }
     }
     // Dust / smoke puff
-    const puffs = isMetal ? 2 : 4;
+    const puffs = isMetal ? 2 : 5;
     for (let i = 0; i < puffs; i++) {
       const dx = nx * rnd(0.2, 0.9) + rnd(-0.28, 0.28);
       const dy = ny * rnd(0.2, 0.8) + rnd(0.08, 0.5);
@@ -560,6 +563,11 @@ export class Effects {
         const c = isWood ? 0.25 : 0.4;
         this.smoke.spawn(point.x + nx * 0.04, point.y + ny * 0.04, point.z + nz * 0.04, dx * 1.15, dy * 1.1, dz * 1.15, rnd(0.4, 0.85), c * 0.95, c * 0.82, c * 0.64, -0.45, 2.0);
       }
+    }
+    // One slow hanging cloud so concrete/wood hits read as thick dust at range
+    if (!isMetal) {
+      const c = isWood ? 0.26 : 0.42;
+      this.smoke.spawn(point.x + nx * 0.08, point.y + ny * 0.08, point.z + nz * 0.08, nx * 0.35 + rnd(-0.12, 0.12), rnd(0.18, 0.42), nz * 0.35 + rnd(-0.12, 0.12), rnd(0.85, 1.25), c * 0.9, c * 0.78, c * 0.62, -0.25, 1.3);
     }
   }
 
