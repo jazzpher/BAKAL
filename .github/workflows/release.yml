@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Publish a GitHub release for every version tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for tag in $(git tag -l 'v*' --sort=v:refname); do
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "Release $tag already exists — skipping."
+              continue
+            fi
+
+            echo "Publishing $tag..."
+            notes="docs/release-notes/$tag.md"
+            bundle="BAKAL-$tag-playable.zip"
+            zip -j "$bundle" BAKAL-FFA.html PLAY-BAKAL.bat README.md
+
+            if [ -f "$notes" ]; then
+              gh release create "$tag" \
+                --title "BAKAL $tag" \
+                --notes-file "$notes" \
+                --latest \
+                "$bundle" BAKAL-FFA.html
+            else
+              gh release create "$tag" \
+                --title "BAKAL $tag" \
+                --generate-notes \
+                --latest \
+                "$bundle" BAKAL-FFA.html
+            fi
+          done
