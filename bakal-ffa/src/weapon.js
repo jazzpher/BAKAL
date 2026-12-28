@@ -1356,7 +1356,7 @@ export class WeaponRig {
     this.triggerPull = 0;
     this.strafeTilt = 0;
     this.swapT = 0;
-    this.swapDur = 0.26;
+    this.swapDur = 0.42; // matches WEAPON_SWAP_TIME in main.js
 
     this.reloadActive = false;
     this.reloadIsEmpty = true;
@@ -1943,12 +1943,21 @@ export class WeaponRig {
     let ry = lerp(0.036, 0.0, ads);
     let rz = lerp(-0.025, 0.0, ads);
 
-    // Weapon switch dip
+    // Weapon draw: the newly selected weapon rises from low-ready with a roll and
+    // settles into the hip pose, hiding the model swap below the view.
     if (this.swapT > 0) {
-      const sw = Math.sin((this.swapT / this.swapDur) * Math.PI);
-      py -= sw * 0.24;
-      rx -= sw * 0.48;
-      rz -= sw * 0.18;
+      const t = 1 - this.swapT / this.swapDur;
+      const raise = Math.pow(1 - t, 2.6);
+      const early = (1 - t) * (1 - t);
+      px += raise * 0.08;
+      py -= raise * 0.62;
+      pz += raise * 0.05;
+      rx -= early * 0.85;
+      ry += raise * 0.32;
+      rz -= raise * 0.78;
+      const settle = Math.sin(clamp((t - 0.62) / 0.38, 0, 1) * Math.PI) * 0.03;
+      py -= settle;
+      rx -= settle * 1.3;
     }
 
     // Sprint sweep

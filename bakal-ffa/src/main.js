@@ -61,6 +61,7 @@ const JUMP_BUFFER = 0.12;
 const SLIDE_DUR = 0.58;
 const SLIDE_COOLDOWN = 0.95;
 const SLIDE_INIT_SPEED = 12.6;
+const WEAPON_SWAP_TIME = 0.42;
 const MULTIKILL_WINDOW = 4.5;
 const REGEN_DELAY = 4.2;
 const REGEN_RATE = 16;
@@ -881,7 +882,7 @@ async function boot() {
     ps.fireCooldown = 0;
     input.ads = false;
     ps.adsActive = false;
-    ps.swapTimer = instant ? 0 : 0.26;
+    ps.swapTimer = instant ? 0 : WEAPON_SWAP_TIME;
     resetRecoilState();
     rig.setFireMode(ps.fireMode);
     rig.setWeapon(id, { instant });
