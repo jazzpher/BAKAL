@@ -22,26 +22,34 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Publish a GitHub release for every version tag
+      - name: Publish or update the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for tag in $(git tag -l 'v*' --sort=v:refname); do
-            if gh release view "$tag" >/dev/null 2>&1; then
-              echo "Release $tag already exists — skipping."
-              continue
-            fi
 
-            echo "Publishing $tag..."
-            notes="docs/release-notes/$tag.md"
-            bundle="BAKAL-$tag-playable.zip"
+          publish() {
+            local tag="$1" prev="${2:-}"
+            local notes="docs/release-notes/$tag.md"
+            local bundle="BAKAL-$tag-playable.zip"
             zip -j "$bundle" BAKAL-FFA.html PLAY-BAKAL.bat README.md
-
             if [ -f "$notes" ]; then
               gh release create "$tag" \
                 --title "BAKAL $tag" \
                 --notes-file "$notes" \
+                --latest \
+                "$bundle" BAKAL-FFA.html
+            elif [ -n "$prev" ]; then
+              {
+                echo "## Ano ang bago"
+                echo
+                git log --no-merges --format='- %s' "$prev..$tag"
+                echo
+                echo "**Buong changelog:** https://github.com/$GITHUB_REPOSITORY/compare/$prev...$tag"
+              } > release-notes.md
+              gh release create "$tag" \
+                --title "BAKAL $tag" \
+                --notes-file release-notes.md \
                 --latest \
                 "$bundle" BAKAL-FFA.html
             else
@@ -51,4 +59,40 @@ jobs:
                 --latest \
                 "$bundle" BAKAL-FFA.html
             fi
+          }
+
+          # 1. Publish every version tag that does not have a release yet.
+          prev=""
+          for tag in $(git tag -l 'v[0-9]*' --sort=v:refname); do
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "Release $tag already exists."
+            else
+              echo "Publishing $tag..."
+              publish "$tag" "$prev"
+            fi
+            prev="$tag"
           done
+
+          # 2. On pushes to main: if HEAD is not already released, mint the next patch
+          # tag and release it, so the latest release always tracks main.
+          tagged=$(git tag -l 'v[0-9]*' --points-at HEAD)
+          if [ "${GITHUB_REF_TYPE}" = "branch" ] && [ -z "$tagged" ]; then
+            current=$(git tag -l 'v[0-9]*' --sort=v:refname | tail -n1)
+            if [ -z "$current" ]; then
+              next="v1.0.0"
+            else
+              base="${current#v}"
+              IFS=. read -r major minor patch <<< "$base"
+              patch="${patch%%[!0-9]*}"
+              patch="${patch:-0}"
+              next="v${major}.${minor}.$((patch + 1))"
+            fi
+            echo "Tagging $next for $GITHUB_SHA"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$next" -m "BAKAL $next"
+            git push origin "refs/tags/$next"
+            publish "$next" "$current"
+          else
+            echo "HEAD is already tagged; releases are up to date."
+          fi

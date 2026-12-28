@@ -1700,6 +1700,7 @@ export class WeaponRig {
     let magTilt = 0;
     let magVisible = true;
     let boltPull = 0;
+    let sniperLift = 0;
     let lhOffX = 0;
     let lhOffY = 0;
     let lhOffZ = 0;
@@ -1716,6 +1717,89 @@ export class WeaponRig {
         lhOffY = -0.10 + p * 0.085;
         lhOffZ = 0.28 - p * 0.02;
         lhRotX = 0.35;
+      } else if (this.weaponId === 'sniper') {
+        // SIBAT-308 bolt-action reload: swap the 5-rd box magazine, then — when the
+        // rifle ran dry — lift, pull, push and lock the bolt with the left hand
+        // riding the bolt knob to chamber the first round.
+        const p = clamp(this.reloadT / this.reloadDur, 0, 1);
+        const isEmpty = this.reloadIsEmpty;
+        const magEnd = isEmpty ? 0.62 : 0.86;
+        const mp = clamp(p / magEnd, 0, 1);
+        reloadPose = smooth(clamp(p / 0.10, 0, 1)) * (1 - smooth(clamp((p - 0.90) / 0.10, 0, 1)));
+        reloadTilt = Math.sin(clamp(p / 0.92, 0, 1) * Math.PI);
+
+        // Magazine swap: the glove cups the mag floorplate and rides it down and back up.
+        const grabY = -0.062;
+        const grabZ = 0.216;
+        const drop = 0.19;
+        if (mp < 0.10) {
+          const q = smooth(mp / 0.10);
+          lhOffY = grabY * q;
+          lhOffZ = grabZ * q;
+          lhRotX = 0.34 * q;
+        } else if (mp < 0.29) {
+          const q = smooth((mp - 0.10) / 0.19);
+          magOffsetY = -q * drop;
+          magTilt = -q * 0.24;
+          lhOffY = grabY - q * drop;
+          lhOffZ = grabZ;
+          lhRotX = 0.34;
+          if (q > 0.8) magVisible = false;
+        } else if (mp < 0.41) {
+          magVisible = false;
+          lhOffY = grabY - drop;
+          lhOffZ = grabZ;
+          lhRotX = 0.34;
+        } else if (mp < 0.64) {
+          const q = smooth((mp - 0.41) / 0.23);
+          const inv = 1 - q;
+          magOffsetY = -inv * drop;
+          magTilt = -inv * 0.24;
+          lhOffY = grabY - inv * drop;
+          lhOffZ = grabZ;
+          lhRotX = 0.34;
+        } else if (mp < 0.76) {
+          const seat = clamp((mp - 0.64) / 0.11, 0, 1);
+          magOffsetY = Math.sin(seat * Math.PI) * 0.012;
+          lhOffY = grabY;
+          lhOffZ = grabZ;
+          lhRotX = 0.34;
+        } else {
+          const ret = smooth((mp - 0.76) / 0.22);
+          lhOffY = grabY * (1 - ret);
+          lhOffZ = grabZ * (1 - ret);
+          lhRotX = 0.34 * (1 - ret);
+        }
+
+        if (isEmpty && p >= 0.62) {
+          const bp = clamp((p - 0.62) / 0.38, 0, 1);
+          let lift = 0;
+          let pull = 0;
+          if (bp >= 0.14 && bp < 0.26) lift = smooth((bp - 0.14) / 0.12);
+          else if (bp >= 0.26 && bp < 0.60) lift = 1;
+          else if (bp >= 0.60 && bp < 0.72) lift = 1 - smooth((bp - 0.60) / 0.12);
+          if (bp >= 0.26 && bp < 0.40) pull = smooth((bp - 0.26) / 0.14);
+          else if (bp >= 0.40 && bp < 0.44) pull = 1;
+          else if (bp >= 0.44 && bp < 0.58) pull = 1 - smooth((bp - 0.44) / 0.14);
+          const theta = lift * 0.78;
+          // Track the bolt knob through lift + pull so the glove stays wrapped on it.
+          const knobX = 0.056 * Math.cos(theta) + 0.018 * Math.sin(theta);
+          const knobY = d.boltBasePos.y + 0.056 * Math.sin(theta) - 0.018 * Math.cos(theta);
+          const knobZ = 0.049 + pull * 0.09;
+          const go = bp < 0.14 ? smooth(bp / 0.14) : bp < 0.72 ? 1 : 1 - smooth(clamp((bp - 0.72) / 0.24, 0, 1));
+          lhOffX = (knobX - 0.020 - d.leftBasePos.x) * go;
+          lhOffY = (knobY + 0.006 - d.leftBasePos.y) * go;
+          lhOffZ = (knobZ - d.leftBasePos.z) * go;
+          lhRotX = -0.08 * go;
+          lhRotZ = 0.44 * go;
+          boltPull = pull;
+          sniperLift = theta;
+        }
+
+        if (p >= 1) {
+          this.reloadActive = false;
+          this.boltBack = 0;
+        }
       } else {
         const p = clamp(this.reloadT / this.reloadDur, 0, 1);
         const isEmpty = this.reloadIsEmpty;
@@ -1832,7 +1916,7 @@ export class WeaponRig {
     } else {
       const cycleZ = Math.sin(this.boltCycle * Math.PI) * (this.weaponId === 'shotgun' ? 0.045 : 0.072);
       d.bolt.position.set(d.boltBasePos.x + boltPull * 0.003, d.boltBasePos.y, d.boltBasePos.z + Math.max(boltPull * 0.09, cycleZ));
-      d.bolt.rotation.z = 0;
+      d.bolt.rotation.z = sniperLift;
     }
 
     // Trigger squeeze
