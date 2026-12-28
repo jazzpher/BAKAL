@@ -2812,6 +2812,21 @@ input[type='range']::-moz-range-thumb {
   text-align: center;
 }
 
+/* Main-menu 3-up settings row: BOT SKILL / GRAPHICS / HIGH FPS */
+.toggles-row.toggles-row-3 {
+  grid-template-columns: 1fr 1fr 0.9fr;
+}
+
+.toggles-row.toggles-row-3 .segmented button {
+  padding-left: 4px;
+  padding-right: 4px;
+  letter-spacing: 0.04em;
+}
+
+.toggles-row .segmented.segmented-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .weapon-tabs {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -4324,10 +4339,10 @@ input[type='range']::-moz-range-thumb {
   opacity: 0.58;
 }
 
-/* Pause menu: 3-column FOV + FPS Counter + Damage Numbers row (0 extra height) */
+/* Pause menu: FOV + FPS Counter + Damage Numbers + High FPS row (0 extra height) */
 .pause-settings .pause-fov-row {
-  grid-template-columns: 1.35fr 0.82fr 0.88fr;
-  gap: 12px;
+  grid-template-columns: 1.3fr 0.8fr 0.84fr 0.76fr;
+  gap: 10px;
 }
 
 /* Adrenaline / Overdrive warm golden radial speed-vignette */

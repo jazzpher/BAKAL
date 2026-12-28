@@ -309,7 +309,7 @@
                   <button type="button" data-mode="gungame">GUN GAME</button>
                 </div>
               </div>
-              <div class="setting-row toggles-row">
+              <div class="setting-row toggles-row toggles-row-3">
                 <div class="setting-cell">
                   <div class="setting-label"><span>BOT SKILL</span></div>
                   <div class="segmented" id="difficulty-group" role="group" aria-label="Bot difficulty">
@@ -324,6 +324,13 @@
                     <button type="button" data-graphics="low">LOW</button>
                     <button type="button" data-graphics="med">MED</button>
                     <button type="button" data-graphics="high" class="is-active">HIGH</button>
+                  </div>
+                </div>
+                <div class="setting-cell">
+                  <div class="setting-label"><span>HIGH FPS</span></div>
+                  <div class="segmented segmented-2" id="high-fps-group" role="group" aria-label="High FPS mode">
+                    <button type="button" data-high-fps="off" class="is-active">OFF</button>
+                    <button type="button" data-high-fps="on">ON</button>
                   </div>
                 </div>
               </div>
@@ -445,6 +452,13 @@
                 <div class="segmented segmented-2" id="dmg-num-group" role="group" aria-label="Damage numbers">
                   <button type="button" data-dmg-num="on" class="is-active">ON</button>
                   <button type="button" data-dmg-num="off">OFF</button>
+                </div>
+              </div>
+              <div class="setting-cell">
+                <div class="setting-label"><span>HIGH FPS</span></div>
+                <div class="segmented segmented-2" id="pause-high-fps-group" role="group" aria-label="High FPS mode">
+                  <button type="button" data-high-fps="off" class="is-active">OFF</button>
+                  <button type="button" data-high-fps="on">ON</button>
                 </div>
               </div>
             </div>

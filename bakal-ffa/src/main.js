@@ -60,7 +60,7 @@ const COYOTE_TIME = 0.11;
 const JUMP_BUFFER = 0.12;
 const SLIDE_DUR = 0.58;
 const SLIDE_COOLDOWN = 0.95;
-const SLIDE_INIT_SPEED = 10.8;
+const SLIDE_INIT_SPEED = 12.6;
 const MULTIKILL_WINDOW = 4.5;
 const REGEN_DELAY = 4.2;
 const REGEN_RATE = 16;
@@ -90,6 +90,7 @@ const settings = {
   showPerf: false,
   damageNumbers: true,
   gameMode: 'ffa',
+  highFps: false,
 };
 try {
   const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
@@ -105,6 +106,7 @@ try {
     if (typeof raw.showPerf === 'boolean') settings.showPerf = raw.showPerf;
     if (typeof raw.damageNumbers === 'boolean') settings.damageNumbers = raw.damageNumbers;
     if (GAME_MODES.has(raw.gameMode)) settings.gameMode = raw.gameMode;
+    if (typeof raw.highFps === 'boolean') settings.highFps = raw.highFps;
   }
 } catch {
   /* storage unavailable (private mode / file policy) — defaults still work */
@@ -452,6 +454,7 @@ async function boot() {
     preset: settings.graphics,
     scale: integratedGPU ? 0.78 : 1,
     minScale: integratedGPU ? 0.5 : 0.56,
+    maxScale: 1,
     frozen: false,
     warmup: 1.8,
     windowTime: 0,
@@ -460,8 +463,18 @@ async function boot() {
     bloom: true,
     frame: 0,
   };
+  // HIGH FPS toggle: trade internal resolution and post-processing for frame rate.
+  const HIGH_FPS_MAX_SCALE = 0.72;
+  const HIGH_FPS_MIN_SCALE = 0.42;
+  function scaleBounds(preset, boost) {
+    if (preset === 'low') return boost ? { max: HIGH_FPS_MAX_SCALE, min: HIGH_FPS_MIN_SCALE } : { max: 0.82, min: 0.55 };
+    if (preset === 'med') return boost ? { max: HIGH_FPS_MAX_SCALE, min: HIGH_FPS_MIN_SCALE } : { max: 0.85, min: 0.55 };
+    const max = integratedGPU ? 0.85 : 1.0;
+    return boost ? { max: Math.min(max, HIGH_FPS_MAX_SCALE), min: HIGH_FPS_MIN_SCALE } : { max, min: 0.62 };
+  }
   function effectivePixelRatio() {
-    return Math.min(window.devicePixelRatio || 1, MAX_DPR) * quality.scale;
+    const dprCap = settings.highFps ? Math.min(MAX_DPR, 1) : MAX_DPR;
+    return Math.min(window.devicePixelRatio || 1, dprCap) * quality.scale;
   }
   function applyRenderSize() {
     const w = window.innerWidth;
@@ -494,30 +507,18 @@ async function boot() {
     quality.preset = p;
     quality.goodWindows = 0;
     quality.warmup = 1.2;
-    if (p === 'low') {
-      useComposer = false;
-      bloomPass.enabled = false;
-      quality.bloom = false;
-      renderer.shadowMap.enabled = false;
-      quality.scale = 0.82;
-      quality.minScale = 0.55;
-    } else if (p === 'med') {
-      useComposer = true;
-      bloomPass.enabled = true;
-      quality.bloom = true;
-      renderer.shadowMap.enabled = true;
-      quality.scale = 0.85;
-      quality.minScale = 0.55;
-      renderer.shadowMap.needsUpdate = true;
-    } else {
-      useComposer = true;
-      bloomPass.enabled = true;
-      quality.bloom = true;
-      renderer.shadowMap.enabled = true;
-      quality.scale = integratedGPU ? 0.85 : 1.0;
-      quality.minScale = 0.62;
-      renderer.shadowMap.needsUpdate = true;
-    }
+    const boost = !!settings.highFps;
+    const bounds = scaleBounds(p, boost);
+    quality.maxScale = bounds.max;
+    quality.minScale = bounds.min;
+    const baseScale = p === 'low' ? 0.82 : p === 'med' ? 0.85 : (integratedGPU ? 0.85 : 1.0);
+    quality.scale = boost ? bounds.max : baseScale;
+    // HIGH FPS skips bloom + the composer pass (same render path as LOW) to save fill rate.
+    useComposer = p !== 'low' && !boost;
+    bloomPass.enabled = useComposer;
+    quality.bloom = useComposer;
+    renderer.shadowMap.enabled = p !== 'low';
+    if (renderer.shadowMap.enabled) renderer.shadowMap.needsUpdate = true;
     world.setQualityPreset(p);
     syncGradeBloom();
     applyRenderSize();
@@ -606,6 +607,9 @@ async function boot() {
     document.querySelectorAll('#dmg-num-group button[data-dmg-num]').forEach((btn) => {
       btn.classList.toggle('is-active', (btn.dataset.dmgNum === 'on') === !!settings.damageNumbers);
     });
+    document.querySelectorAll('.segmented button[data-high-fps]').forEach((btn) => {
+      btn.classList.toggle('is-active', (btn.dataset.highFps === 'on') === !!settings.highFps);
+    });
     hud.setCrosshairStyle(settings.crosshairStyle, settings.crosshairColor);
     hud.setPerfVisible(settings.showPerf);
     audio.setVolume(settings.volume);
@@ -644,6 +648,13 @@ async function boot() {
     updateSettingsUI();
     saveSettings();
     return settings.damageNumbers;
+  }
+
+  function setHighFpsSetting(on) {
+    settings.highFps = !!on;
+    applyGraphicsPreset(settings.graphics, { persist: true });
+    updateSettingsUI();
+    return settings.highFps;
   }
 
   document.querySelectorAll('#mode-group button[data-mode]').forEach((btn) => {
@@ -756,6 +767,13 @@ async function boot() {
   document.querySelectorAll('#dmg-num-group button[data-dmg-num]').forEach((btn) => {
     btn.addEventListener('click', () => {
       setDamageNumbersSetting(btn.dataset.dmgNum === 'on');
+      audio.uiClick();
+    });
+  });
+
+  document.querySelectorAll('.segmented button[data-high-fps]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setHighFpsSetting(btn.dataset.highFps === 'on');
       audio.uiClick();
     });
   });
@@ -3082,7 +3100,7 @@ async function boot() {
     ps.adsActive = input.ads && !ps.reloading && !ps.sprinting;
 
     const w = getWeapon();
-    let speed = (ps.crouching ? 2.65 : ps.sprinting ? 7.05 : ps.adsActive ? 3.35 : 4.95) * (w.moveMul || 1.0);
+    let speed = (ps.crouching ? 3.2 : ps.sprinting ? 8.8 : ps.adsActive ? 4.0 : 6.0) * (w.moveMul || 1.0);
     if (ps.overdriveTimer > 0) speed *= 1.16;
     if (ps.reloading) speed *= 0.92;
     const tvx = wx * speed;
@@ -3091,7 +3109,7 @@ async function boot() {
     if (ps.slideTimer > 0) {
       ps.slideTimer = Math.max(0, ps.slideTimer - dt);
       const t = 1 - ps.slideTimer / SLIDE_DUR;
-      const crouchSpd = 2.65 * (w.moveMul || 1.0);
+      const crouchSpd = 3.2 * (w.moveMul || 1.0);
       const slideSpd = crouchSpd + (SLIDE_INIT_SPEED - crouchSpd) * Math.pow(1 - t, 1.45);
       if (len > 0) {
         const steer = 1 - Math.exp(-dt * 1.4);
@@ -3115,7 +3133,7 @@ async function boot() {
       // Crisp counter-strafe braking when stopping or reversing direction
       const dot = tvx * ps.velX + tvz * ps.velZ;
       const braking = len === 0 || dot < 0;
-      const accel = braking ? 21.5 : 16.5;
+      const accel = braking ? 24.5 : 19.0;
       const k = 1 - Math.exp(-dt * accel);
       ps.velX += (tvx - ps.velX) * k;
       ps.velZ += (tvz - ps.velZ) * k;
@@ -3596,7 +3614,9 @@ async function boot() {
     const avg = quality.windowTime / quality.windowFrames;
     quality.windowTime = 0;
     quality.windowFrames = 0;
-    const downThresh = quality.preset === 'low' ? 1 / 35 : 1 / 42;
+    const boost = !!settings.highFps;
+    const downThresh = boost ? 1 / 50 : quality.preset === 'low' ? 1 / 35 : 1 / 42;
+    const upThresh = boost ? 1 / 58 : 1 / 56;
     if (avg > downThresh) {
       quality.goodWindows = 0;
       if (quality.scale > quality.minScale + 0.001) {
@@ -3606,11 +3626,10 @@ async function boot() {
         bloomPass.enabled = false;
         quality.bloom = false;
       }
-    } else if (avg < 1 / 56) {
+    } else if (avg < upThresh) {
       quality.goodWindows++;
-      const maxScale = quality.preset === 'low' ? 0.82 : quality.preset === 'med' ? 0.85 : (integratedGPU ? 0.85 : 1);
-      if (quality.goodWindows >= 4 && quality.scale < maxScale - 0.001) {
-        quality.scale = Math.min(maxScale, quality.scale + 0.05);
+      if (quality.goodWindows >= 4 && quality.scale < quality.maxScale - 0.001) {
+        quality.scale = Math.min(quality.maxScale, quality.scale + 0.05);
         quality.goodWindows = 0;
         applyRenderSize();
       }
@@ -3771,6 +3790,7 @@ async function boot() {
       },
       switchWeapon(id, instant = true) { return switchWeapon(id, { instant }); },
       setGraphics(preset) { applyGraphicsPreset(preset, { persist: true }); updateSettingsUI(); return quality.preset; },
+      setHighFps(on) { return setHighFpsSetting(on); },
       throwGrenade() { return throwPlayerGrenade(); },
       throwSmoke() { return throwPlayerSmoke(); },
       spotEnemy() { return spotEnemy(); },
@@ -3935,6 +3955,7 @@ async function boot() {
           scale: quality.scale,
           pixelRatio: effectivePixelRatio(),
           bloom: bloomPass.enabled,
+          highFps: !!settings.highFps,
           integrated: integratedGPU,
           gpu: glInfo,
           fps: G.fps,
