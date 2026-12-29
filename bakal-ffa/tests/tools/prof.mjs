@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DIST = path.resolve(__dirname, '..', 'dist');
+const DIST = path.resolve(__dirname, '..', '..', 'dist');
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const f = path.join(DIST, u.pathname === '/' ? 'index.html' : u.pathname);

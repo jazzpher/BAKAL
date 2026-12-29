@@ -32,6 +32,14 @@ const PICKUP_KINDS = new Set(['health', 'armor', 'ammo', 'drop']);
 const DMG_ARC_POOL_SIZE = 8;
 const DMG_ARC_DURATION = 0.9;
 const DMG_NUM_POOL_SIZE = 16;
+// Same motion as the old dmgFloat CSS keyframes, driven through the Web Animations
+// API so spawning a number never forces a synchronous layout (offsetWidth).
+const DMG_FRAMES = [
+  { opacity: 1, transform: 'translate(-50%, -40%) scale(1.24)' },
+  { opacity: 1, transform: 'translate(-50%, -78%) scale(1.04)', offset: 0.18 },
+  { opacity: 0.95, transform: 'translate(-50%, -138%) scale(0.96)', offset: 0.68 },
+  { opacity: 0, transform: 'translate(-50%, -195%) scale(0.86)' },
+];
 const DMG_ARC_SVG = `<svg class="dmg-arc" viewBox="-120 -120 240 240" aria-hidden="true"><path d="M -36 -84 A 91 91 0 0 1 36 -84 L 26 -72 A 76 76 0 0 0 -26 -72 Z" fill="rgba(255, 58, 36, 0.92)"/><path d="M -11 -91 L 0 -106 L 11 -91 Z" fill="#ff7354"/></svg>`;
 
 const RESPAWN_TIPS = [
@@ -174,6 +182,9 @@ export class HUD {
     this.loading = $('loading');
 
     this._cache = {};
+    this.reducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false;
     this._gameMode = 'ffa';
     this._lastArmor = null;
     this._armorFlashTimer = null;
@@ -219,7 +230,7 @@ export class HUD {
       const el = document.createElement('div');
       el.className = 'dmg-num';
       this.damageNumbers.appendChild(el);
-      pool.push({ el, timer: null });
+      pool.push({ el, timer: null, anim: null });
     }
     return pool;
   }
@@ -229,9 +240,14 @@ export class HUD {
       const s = this._dmgNums[i];
       clearTimeout(s.timer);
       s.timer = null;
+      if (s.anim) {
+        s.anim.cancel();
+        s.anim = null;
+      }
       s.el.className = 'dmg-num';
       s.el.style.left = '-999px';
       s.el.style.top = '-999px';
+      s.el.style.opacity = '0';
     }
   }
 
@@ -765,10 +781,18 @@ export class HUD {
     else if (k === 'armor') el.classList.add('is-armor');
     else if (k === 'blast') el.classList.add('is-blast');
     el.dataset.kind = k;
-    void el.offsetWidth;
-    el.classList.add('is-pop');
+    if (slot.anim) slot.anim.cancel();
+    if (typeof el.animate === 'function' && !this.reducedMotion) {
+      slot.anim = el.animate(DMG_FRAMES, { duration: 720, easing: 'cubic-bezier(0.2, 0.85, 0.3, 1)', fill: 'forwards' });
+    } else {
+      el.style.opacity = '1';
+    }
     slot.timer = setTimeout(() => {
-      el.classList.remove('is-pop');
+      if (slot.anim) {
+        slot.anim.cancel();
+        slot.anim = null;
+      }
+      el.style.opacity = '0';
       slot.timer = null;
     }, 740);
   }

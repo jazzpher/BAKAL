@@ -1,8 +1,7 @@
 {
   "name": "bakal-ffa",
-  "version": "1.0.0",
   "private": true,
-  "description": "BAKAL - an original browser free-for-all deathmatch FPS with an AKM-inspired 7.62 rifle and metallic gunshot audio.",
+  "description": "BAKAL - an original browser FPS with Free-for-All, Conquest and Gun Game modes, five procedural weapons and synthesized metallic gunshot audio.",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",

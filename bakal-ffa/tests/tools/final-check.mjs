@@ -6,8 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const FILE = path.resolve(__dirname, '..', '..', 'BAKAL-FFA.html');
-const SHOTS = path.resolve(__dirname, '..', 'shots');
+const FILE = path.resolve(__dirname, '..', '..', '..', 'BAKAL-FFA.html');
+const SHOTS = path.resolve(__dirname, '..', '..', 'shots');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const CHROME_CANDIDATES = [
   process.env.CHROME_PATH,

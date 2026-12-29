@@ -1368,6 +1368,9 @@ export class WeaponRig {
     this.strafeTilt = 0;
     this.swapT = 0;
     this.swapDur = 0.42; // matches WEAPON_SWAP_TIME in main.js
+    this.swapDurIn = 0.3; // last 0.30s = raise of the incoming weapon (first 0.12s = lower the outgoing)
+    this.pendingSwap = null;
+    this.pendingSwapCb = null;
 
     this.reloadActive = false;
     this.reloadIsEmpty = true;
@@ -1423,7 +1426,8 @@ export class WeaponRig {
     }
   }
 
-  setWeapon(id, { instant = false } = {}) {
+  /** Make `id` the active weapon right now (no swap animation state). */
+  _activateWeapon(id) {
     const nextId = BUILDERS[id] ? id : 'akm';
     this.cancelReload();
     this.inspectActive = false;
@@ -1442,11 +1446,54 @@ export class WeaponRig {
     this.swayVY = 0;
     this.tacSprint = 0;
     this.sprintExitT = 0;
-    this.swapT = instant ? 0 : this.swapDur;
     const d = this.viewRifle.userData;
     this.selectorAngle = this.fireMode === 'single' ? d.selSingle : d.selAuto;
     this._syncVisibility();
+  }
+
+  /**
+   * Two-phase switch: drop the outgoing weapon (0.12s), then raise the incoming one (0.30s).
+   * `onSwapIn` fires at the hand-off so the caller applies ammo/HUD/model state exactly
+   * when the new weapon starts coming up.
+   */
+  startSwap(outId, inId, onSwapIn) {
+    const out = BUILDERS[outId] ? outId : 'akm';
+    const nextId = BUILDERS[inId] ? inId : 'akm';
+    this.inspectActive = false;
+    if (this.weaponId !== out) {
+      // Outgoing model is not the active one (resolved mid-flight): switch immediately.
+      this.pendingSwap = null;
+      this.pendingSwapCb = null;
+      this._activateWeapon(nextId);
+      this.swapT = this.swapDurIn;
+      if (onSwapIn) onSwapIn();
+      return;
+    }
+    this.pendingSwap = nextId;
+    this.pendingSwapCb = onSwapIn || null;
+    this.swapT = this.swapDur;
+  }
+
+  /** Resolve any in-flight swap immediately (applies the pending weapon and its callback). */
+  cancelSwap() {
+    this.swapT = 0;
+    if (!this.pendingSwap) return;
+    const nextId = this.pendingSwap;
+    const cb = this.pendingSwapCb;
+    this.pendingSwap = null;
+    this.pendingSwapCb = null;
+    this._activateWeapon(nextId);
+    if (cb) cb();
+  }
+
+  setWeapon(id, { instant = false } = {}) {
+    this.pendingSwap = null;
+    this.pendingSwapCb = null;
+    this._activateWeapon(id);
+    // Non-instant single-phase raise (used by respawn); switch input uses startSwap().
+    this.swapT = instant ? 0 : this.swapDurIn;
     if (instant) {
+      const d = this.viewRifle.userData;
       this.viewRifle.position.set(...d.hipPos);
       this.viewRifle.rotation.set(0.022, 0.036, -0.025);
     }
@@ -1532,6 +1579,8 @@ export class WeaponRig {
     this.triggerPull = 0;
     this.strafeTilt = 0;
     this.swapT = 0;
+    this.pendingSwap = null;
+    this.pendingSwapCb = null;
     this.reloadActive = false;
     this.reloadT = 0;
     this.boltBack = 0;
@@ -1620,7 +1669,7 @@ export class WeaponRig {
   }
 
   startInspect() {
-    if (this.reloadActive || this.showcaseMode) return;
+    if (this.reloadActive || this.showcaseMode || this.swapT > 0 || this.pendingSwap) return;
     this.inspectActive = true;
     this.inspectT = 0;
   }
@@ -1684,6 +1733,15 @@ export class WeaponRig {
     this.tacSprint += ((tacSprinting ? 1 : 0) - this.tacSprint) * (1 - Math.exp(-dt * (tacSprinting ? 9.5 : 7.5)));
     this.lowered += ((alive ? 0 : 1) - this.lowered) * (1 - Math.exp(-dt * 8));
     if (this.swapT > 0) this.swapT = Math.max(0, this.swapT - dt);
+    // Hand-off: once the outgoing weapon is below the view, activate the incoming one.
+    if (this.pendingSwap && this.swapT <= this.swapDurIn) {
+      const nextId = this.pendingSwap;
+      const cb = this.pendingSwapCb;
+      this.pendingSwap = null;
+      this.pendingSwapCb = null;
+      this._activateWeapon(nextId);
+      if (cb) cb();
+    }
 
     // Smooth optical scope blend for sniper ADS
     const scopeGoal = d.hasScope && alive && this.ads > 0.72 && !this.reloadActive ? 1 : 0;
@@ -2003,21 +2061,32 @@ export class WeaponRig {
     let ry = lerp(0.036, 0.0, ads);
     let rz = lerp(-0.025, 0.0, ads);
 
-    // Weapon draw: the newly selected weapon rises from low-ready with a roll and
-    // settles into the hip pose, hiding the model swap below the view.
+    // Weapon switch: phase 1 drops the outgoing gun away, phase 2 raises the new one
+    // from low-ready with a roll and a small settle.
     if (this.swapT > 0) {
-      const t = 1 - this.swapT / this.swapDur;
-      const raise = Math.pow(1 - t, 2.6);
-      const early = (1 - t) * (1 - t);
-      px += raise * 0.08;
-      py -= raise * 0.62;
-      pz += raise * 0.05;
-      rx -= early * 0.85;
-      ry += raise * 0.32;
-      rz -= raise * 0.78;
-      const settle = Math.sin(clamp((t - 0.62) / 0.38, 0, 1) * Math.PI) * 0.03;
-      py -= settle;
-      rx -= settle * 1.3;
+      if (this.swapT > this.swapDurIn) {
+        const u = clamp((this.swapDur - this.swapT) / (this.swapDur - this.swapDurIn), 0, 1);
+        const drop = u * u * (3 - 2 * u);
+        px += drop * 0.07;
+        py -= drop * 0.6;
+        pz += drop * 0.05;
+        rx -= drop * 0.8;
+        ry += drop * 0.3;
+        rz -= drop * 0.72;
+      } else {
+        const v = clamp(1 - this.swapT / this.swapDurIn, 0, 1);
+        const raise = Math.pow(1 - v, 2.6);
+        const early = (1 - v) * (1 - v);
+        px += raise * 0.08;
+        py -= raise * 0.62;
+        pz += raise * 0.05;
+        rx -= early * 0.85;
+        ry += raise * 0.32;
+        rz -= raise * 0.78;
+        const settle = Math.sin(clamp((v - 0.62) / 0.38, 0, 1) * Math.PI) * 0.03;
+        py -= settle;
+        rx -= settle * 1.3;
+      }
     }
 
     // Sprint sweep: normal sprint lifts the muzzle across the chest, tactical sprint

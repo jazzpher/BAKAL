@@ -361,7 +361,8 @@ export class BotManager {
     if (this.gameMode !== 'conquest') return true;
     const ta = a.team || (a.bot && a.bot.team) || null;
     const tb = b.team || (b.bot && b.bot.team) || null;
-    if (!ta || !tb) return true;
+    // Unknown team in a team mode is treated as friendly, never as a free-for-all target.
+    if (!ta || !tb) return false;
     return ta !== tb;
   }
 

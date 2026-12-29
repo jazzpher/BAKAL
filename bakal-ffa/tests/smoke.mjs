@@ -57,6 +57,7 @@ const browser = await chromium.launch({
   args: [
     '--ignore-gpu-blocklist',
     '--enable-webgl',
+    '--enable-unsafe-swiftshader',
     '--autoplay-policy=no-user-gesture-required',
     '--disable-background-timer-throttling',
     '--disable-renderer-backgrounding',
@@ -344,6 +345,141 @@ try {
     await sleep(300);
     st = await state(page);
     check('leave to menu works', st.mode === 'menu');
+    /* ---------------- Regression checks for reviewed bugs ---------------- */
+    await page.evaluate(() => {
+      const B = window.__bakal;
+      B.setGameMode('conquest');
+      B.startMatch();
+      B.freezeBots(true);
+      B.setPlayerShield(999);
+      B.switchWeapon('sniper', true);
+      B.simulate(0.3);
+      B.teleport(0, 26.6, 0);
+      B.setBotPos('KALAW', 0, 24); // ally directly in the line of fire
+      B.setBotPos('TALON', 0, 21.5); // enemy right behind the ally
+      B.setBotShield('KALAW', 0);
+      B.setBotShield('TALON', 0);
+      B.simulate(0.1);
+      B.lookAt(0, 1.69, 24);
+      B.setFireMode('bolt');
+      B.fireOnce();
+      B.simulate(0.2);
+    });
+    const friendlySt = await state(page);
+    const allyB = friendlySt.bots.find((b) => b.name === 'KALAW');
+    const enemyB = friendlySt.bots.find((b) => b.name === 'TALON');
+    check(
+      'friendly bot does not block the shot in Conquest',
+      allyB.hp === 100 && (!enemyB.alive || enemyB.hp < 100),
+      `ally ${allyB.hp} enemy ${enemyB.alive ? enemyB.hp : 'dead'}`
+    );
+
+    const adsSwap = await page.evaluate(() => {
+      const B = window.__bakal;
+      B.setGameMode('ffa');
+      B.startMatch();
+      B.freezeBots(true);
+      B.setPlayerShield(999);
+      B.simulate(0.2);
+      B.switchWeapon('m416', false);
+      B.setAds(true);
+      B.simulate(0.06);
+      const during = B.getState().ps.adsActive;
+      B.simulate(0.55);
+      const after = B.getState().ps.adsActive;
+      B.setAds(false);
+      B.simulate(0.3);
+      return { during, after };
+    });
+    check('ADS is locked while switching weapons', adsSwap.during === false && adsSwap.after === true, JSON.stringify(adsSwap));
+
+    const inspSwap = await page.evaluate(() => {
+      const B = window.__bakal;
+      const rig = B.getRig();
+      B.switchWeapon('akm', false);
+      rig.startInspect();
+      const during = rig.inspectActive;
+      B.simulate(0.55);
+      rig.startInspect();
+      const after = rig.inspectActive;
+      rig.cancelInspect();
+      return { during, after };
+    });
+    check('inspect is blocked while switching weapons', inspSwap.during === false && inspSwap.after === true, JSON.stringify(inspSwap));
+
+    const liveDiff = await page.evaluate(() => {
+      document.querySelector('#pause-difficulty-group button[data-difficulty="rookie"]').click();
+      const live = window.__bakal.getState().difficultyLive;
+      document.querySelector('#pause-difficulty-group button[data-difficulty="regular"]').click();
+      return { live, restored: window.__bakal.getState().difficultyLive };
+    });
+    check('pause difficulty applies immediately', liveDiff.live === 'rookie' && liveDiff.restored === 'regular', JSON.stringify(liveDiff));
+
+    const shadowFix = await page.evaluate(() => {
+      const B = window.__bakal;
+      B.startMatch();
+      B.freezeBots(true);
+      B.simulate(0.1);
+      const before = B.getState().shadowUpdates;
+      const d = B.getDestructibles();
+      const alive = d.crates.find((c) => !c.destroyed);
+      const res = d.damage(alive.id, 99999, null, null, {});
+      B.simulate(0.1);
+      return { before, after: B.getState().shadowUpdates, destroyed: res.destroyed };
+    });
+    check(
+      'crate destruction refreshes the shadow map',
+      shadowFix.destroyed === true && shadowFix.after > shadowFix.before,
+      JSON.stringify(shadowFix)
+    );
+
+    const blurFix = await page.evaluate(() => {
+      const B = window.__bakal;
+      B.startMatch();
+      B.freezeBots(true);
+      B.setPlayerShield(999);
+      B.simulate(0.2);
+      B.teleport(0, 26.6, 0);
+      B.setKey('KeyW', true);
+      window.dispatchEvent(new Event('blur'));
+      const a = B.getState().ps.pos;
+      B.simulate(0.5);
+      const b = B.getState().ps.pos;
+      return { moved: +Math.hypot(b[0] - a[0], b[2] - a[2]).toFixed(3) };
+    });
+    check('window blur clears held keys', blurFix.moved < 0.05, `moved ${blurFix.moved}m`);
+
+    const fovFix = await page.evaluate(() => {
+      const B = window.__bakal;
+      B.startMatch();
+      B.freezeBots(true);
+      B.setPlayerShield(999);
+      B.setFov(98);
+      B.switchWeapon('sniper', true);
+      B.simulate(0.2);
+      B.setAds(true);
+      B.simulate(0.9);
+      const wide = B.getCamera().fov;
+      B.setAds(false);
+      B.simulate(0.4);
+      B.setFov(74);
+      return { wide: +wide.toFixed(1) };
+    });
+    check('sniper scope FOV scales with the FOV setting', fovFix.wide > 38 && fovFix.wide < 46, `fov ${fovFix.wide}`);
+
+    const ggFix = await page.evaluate(() => {
+      const B = window.__bakal;
+      B.setGameMode('gungame');
+      B.startMatch();
+      B.freezeBots(true);
+      const target = B.getState().gunGame.botTarget;
+      B.setGameMode('ffa');
+      B.enterMenu();
+      return { target };
+    });
+    check('gun game bot target matches the 10-kill ladder', ggFix.target === 10, `target ${ggFix.target}`);
+    await sleep(150);
+
     check('no runtime errors during 1920 session', errors.length === 0, errors.slice(0, 4).join(' | '));
     await c1.close();
   }

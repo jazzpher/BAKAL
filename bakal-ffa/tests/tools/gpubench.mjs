@@ -1,4 +1,4 @@
-// Synchronous render-cost benchmark: composer.render + gl.finish, no rAF pacing.
+// GPU-time profiler using EXT_disjoint_timer_query_webgl2 around composer.render.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DIST = path.resolve(__dirname, '..', 'dist');
+const DIST = path.resolve(__dirname, '..', '..', 'dist');
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const f = path.join(DIST, u.pathname === '/' ? 'index.html' : u.pathname);
@@ -33,23 +33,62 @@ const out = await page.evaluate(async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const R = B.renderer;
   const gl = R.getContext();
+  const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2');
   const scene = B.scene;
   const camera = B.camera;
   const composer = B.getComposer();
   const bloom = B.getBloomPass();
 
-  const sample = (frames = 24) => {
-    const times = [];
-    for (let i = 0; i < frames; i++) {
-      const t0 = performance.now();
-      B.renderNow();
-      gl.finish();
-      times.push(performance.now() - t0);
+  // Instrument composer.render with GPU timer queries.
+  const orig = composer.render.bind(composer);
+  const pending = [];
+  let gpuSamples = [];
+  let cpuSamples = [];
+  let measuring = false;
+  composer.render = (...a) => {
+    if (!ext || !measuring) return orig(...a);
+    while (pending.length) {
+      const q = pending[0];
+      if (!gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) break;
+      const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT);
+      const ns = gl.getQueryParameter(q, gl.QUERY_RESULT);
+      gl.deleteQuery(q);
+      pending.shift();
+      if (!disjoint) gpuSamples.push(ns / 1e6);
     }
-    times.sort((a, b) => a - b);
-    return +times[Math.floor(times.length / 2)].toFixed(2);
+    const q = gl.createQuery();
+    gl.beginQuery(ext.TIME_ELAPSED_EXT, q);
+    const t0 = performance.now();
+    orig(...a);
+    cpuSamples.push(performance.now() - t0);
+    gl.endQuery(ext.TIME_ELAPSED_EXT);
+    pending.push(q);
   };
-  const ms = () => Math.min(sample(), sample(), sample());
+  const flush = () => {
+    for (let i = 0; i < 20 && pending.length; i++) {
+      const q = pending[0];
+      if (gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) {
+        const ns = gl.getQueryParameter(q, gl.QUERY_RESULT);
+        gl.deleteQuery(q);
+        pending.shift();
+        if (!gl.getParameter(ext.GPU_DISJOINT_EXT)) gpuSamples.push(ns / 1e6);
+      }
+    }
+  };
+  const stat = (arr) => {
+    if (!arr.length) return null;
+    const s = [...arr].sort((a, b) => a - b);
+    return { med: +s[Math.floor(s.length / 2)].toFixed(2), p90: +s[Math.floor(s.length * 0.9)].toFixed(2), n: s.length };
+  };
+  const run = async (frames = 50) => {
+    await sleep(350);
+    gpuSamples = []; cpuSamples = []; measuring = true;
+    await sleep(1800);
+    measuring = false;
+    await sleep(350);
+    flush();
+    return { gpu: stat(gpuSamples), cpu: stat(cpuSamples) };
+  };
 
   B.startMatch();
   B.freezeBots(true);
@@ -57,57 +96,37 @@ const out = await page.evaluate(async () => {
   B.lookAt(0, 1.75, -6);
   await sleep(2600);
 
-  const res = { gpu: (() => { const e = gl.getExtension('WEBGL_debug_renderer_info'); return e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : '?'; })() };
-  res.full = await ms();
+  const res = { gpu: (() => { const e = gl.getExtension('WEBGL_debug_renderer_info'); return e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : '?'; })(), timer: !!ext };
+  res.full = await run();
 
-  // Post chain off
-  const orig = composer.render.bind(composer);
-  composer.render = () => R.render(scene, camera);
-  await sleep(400);
-  res.noPost = await ms();
-  composer.render = orig;
-  await sleep(300);
+  bloom.enabled = false;
+  res.noBloom = await run();
+  bloom.enabled = true;
 
-  bloom.enabled = false; await sleep(300);
-  res.noBloom = await ms();
-  bloom.enabled = true; await sleep(300);
-
-  // Shadow map depth pass frozen but PCF sampling kept
   const moon = B.world.moonLight;
-  R.shadowMap.autoUpdate = false;
-  R.shadowMap.needsUpdate = true;
-  B.renderNow(); gl.finish();
-  await sleep(300);
-  res.shadowFrozen = await ms();
-  R.shadowMap.autoUpdate = true;
-  await sleep(300);
-
-  // No shadows at all
-  moon.castShadow = false; await sleep(500);
-  res.noShadows = await ms();
-  moon.castShadow = true; await sleep(400);
+  moon.castShadow = false;
+  res.noShadows = await run();
+  moon.castShadow = true;
+  await sleep(500);
 
   // 1024 shadow map
-  const oldSize = moon.shadow.mapSize.x;
   if (moon.shadow.map) { moon.shadow.map.dispose(); moon.shadow.map = null; }
   moon.shadow.mapSize.set(1024, 1024);
   R.shadowMap.needsUpdate = true;
-  await sleep(500);
-  res.shadow1024 = await ms();
+  res.shadow1024 = await run();
   if (moon.shadow.map) { moon.shadow.map.dispose(); moon.shadow.map = null; }
-  moon.shadow.mapSize.set(oldSize, oldSize);
+  moon.shadow.mapSize.set(2048, 2048);
   R.shadowMap.needsUpdate = true;
-  await sleep(400);
+  await sleep(500);
 
   // Point lights off
   const points = [];
   scene.traverse((o) => { if (o.isPointLight && o.visible) points.push(o); });
   res.pointLights = points.length;
   points.forEach((l) => (l.visible = false));
-  await sleep(400);
-  res.noPointLights = await ms();
+  res.noPointLights = await run();
   points.forEach((l) => (l.visible = true));
-  await sleep(300);
+  await sleep(500);
 
   // PBR -> Lambert
   const THREE = B.THREE;
@@ -136,24 +155,20 @@ const out = await page.evaluate(async () => {
     swaps.push([o, o.material]);
     o.material = lm;
   });
-  await sleep(900);
-  res.lambert = await ms();
+  res.lambert = await run();
   res.lambertCount = swaps.length;
   for (const [o, m] of swaps) o.material = m;
-  await sleep(700);
+  await sleep(800);
 
-  // Resolution ladder
-  for (const s of [0.85, 0.7, 0.56, 0.45]) {
+  for (const s of [0.75, 0.6]) {
     B.setQuality(s, true);
-    await sleep(400);
-    res['scale' + String(s).replace('.', '')] = await ms();
+    res['scale' + String(s).replace('.', '')] = await run();
   }
   B.setQuality(1, true);
-  await sleep(400);
+  await sleep(500);
 
   res.calls = B.getQuality().calls;
   res.tris = B.getQuality().triangles;
-  res.canvas = [R.domElement.width, R.domElement.height];
   return res;
 });
 console.log(JSON.stringify(out, null, 1));

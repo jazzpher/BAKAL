@@ -4436,29 +4436,6 @@ input[type='range']::-moz-range-thumb {
   text-shadow: 0 0 12px rgba(255, 88, 32, 0.85), 0 2px 6px rgba(0, 0, 0, 0.96);
 }
 
-.dmg-num.is-pop {
-  animation: dmgFloat 0.72s cubic-bezier(0.2, 0.85, 0.3, 1) forwards;
-}
-
-@keyframes dmgFloat {
-  0% {
-    opacity: 1;
-    transform: translate(-50%, -40%) scale(1.24);
-  }
-  18% {
-    opacity: 1;
-    transform: translate(-50%, -78%) scale(1.04);
-  }
-  68% {
-    opacity: 0.95;
-    transform: translate(-50%, -138%) scale(0.96);
-  }
-  100% {
-    opacity: 0;
-    transform: translate(-50%, -195%) scale(0.86);
-  }
-}
-
 /* Gun Game escalation bar inside .hud-topcenter */
 .gungame-bar {
   display: flex;
@@ -5297,12 +5274,6 @@ input[type='range']::-moz-range-thumb {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dmg-num.is-pop {
-    animation: none;
-    opacity: 1;
-    transform: translate(-50%, -90%);
-  }
-
   .medal-badge,
   .medal-badge.is-fade,
   .rankup-banner.is-active {

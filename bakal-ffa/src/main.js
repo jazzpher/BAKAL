@@ -51,6 +51,7 @@ import {
    --------------------------------------------------------------------------- */
 
 const WIN_KILLS = 20;
+const GUN_GAME_BOT_TARGET = GUN_GAME_LADDER.length * GUN_GAME_KILLS_PER_TIER;
 const MATCH_TIME = 300;
 const BASE_FOV = 74;
 const MENU_FOV = 50;
@@ -298,7 +299,7 @@ async function boot() {
     coyoteTimer: 0, jumpBuffer: 0, landDip: 0, landDipVel: 0,
     stamina: STAMINA_MAX, staminaDelay: 0, tacSprint: false, exhausted: false, shiftPrev: false, shiftHold: 0, lastShiftTap: -9, tacTapQueued: false,
     barrelHeat: 0, barrelSmokeTimer: 0,
-    weaponId: settings.weapon || DEFAULT_WEAPON_ID, prevWeaponId: 'm416', swapTimer: 0, shellReloadTimer: 0,
+    weaponId: settings.weapon || DEFAULT_WEAPON_ID, prevWeaponId: 'm416', swapTimer: 0, swapTarget: null, shellReloadTimer: 0,
     ammoByWeapon: {},
     mag: 30, reserve: 150, reloading: false, reloadT: 0, reloadDur: 2.45, reloadIsEmpty: false,
     fireMode: 'auto', singleFired: false, sprintOutTimer: 0,
@@ -331,9 +332,7 @@ async function boot() {
     if (!player.alive) return baseFov;
     const w = getWeapon();
     const adsAmt = rig.adsAmount;
-    const adsFov = w.hasScope
-      ? (w.adsFov || 32)
-      : (w.adsFov || 54) * (baseFov / BASE_FOV);
+    const adsFov = (w.hasScope ? (w.adsFov || 32) : (w.adsFov || 54)) * (baseFov / BASE_FOV);
     const slideFov = ps.slideTimer > 0 ? 4.5 * clamp(ps.slideTimer / SLIDE_DUR, 0, 1) : 0;
     return baseFov + (adsFov - baseFov) * adsAmt + rig.sprint * 1.8 + slideFov + (ps.killFovKick || 0);
   }
@@ -367,6 +366,7 @@ async function boot() {
   let composer = null;
   let useComposer = true;
   let lastWheelTime = 0;
+  let lastLockChange = 0;
   let fpsAccum = 0;
   let fpsFrames = 0;
   let perfHudAccum = 0;
@@ -467,6 +467,7 @@ async function boot() {
     windowFrames: 0,
     goodWindows: 0,
     bloom: true,
+    bloomDropped: false,
     frame: 0,
   };
   // HIGH FPS toggle: trade internal resolution and post-processing for frame rate.
@@ -506,6 +507,7 @@ async function boot() {
     gradePass.uniforms.uBloom.value = bloomPass.enabled ? bloomPass.strength : 0;
   }
   let shadowTick = 0;
+  let shadowRefreshCount = 0;
 
   function applyGraphicsPreset(preset, { persist = false } = {}) {
     const p = GRAPHICS_PRESETS.has(preset) ? preset : 'med';
@@ -513,6 +515,7 @@ async function boot() {
     quality.preset = p;
     quality.goodWindows = 0;
     quality.warmup = 1.2;
+    quality.bloomDropped = false;
     const boost = !!settings.highFps;
     const bounds = scaleBounds(p, boost);
     quality.maxScale = bounds.max;
@@ -532,13 +535,14 @@ async function boot() {
   }
   applyGraphicsPreset(settings.graphics, { persist: false });
 
-  function renderFrame(forceShadow = false) {
+  function renderFrame() {
     syncGradeBloom();
     shadowTick++;
     // Static moon shadows: the whole yard is batched and bots use cheap blob
     // decals, so the shadow map is rendered once at startup instead of every
-    // frame. LOW preset disables shadows and bypasses EffectComposer completely.
-    if (renderer.shadowMap.enabled && (forceShadow || shadowTick <= 2)) {
+    // frame. Crate destruction/collapse marks needsUpdate once per event (see
+    // destructibles.shadowDirty in updatePlaying) and LOW bypasses EffectComposer.
+    if (renderer.shadowMap.enabled && shadowTick <= 2) {
       renderer.shadowMap.needsUpdate = true;
     }
     if (useComposer) composer.render();
@@ -678,6 +682,7 @@ async function boot() {
   document.querySelectorAll('.segmented button[data-difficulty]').forEach((btn) => {
     btn.addEventListener('click', () => {
       settings.difficulty = btn.dataset.difficulty;
+      bots.setDifficulty(settings.difficulty);
       updateSettingsUI();
       saveSettings();
       audio.uiClick();
@@ -841,6 +846,7 @@ async function boot() {
   }
 
   document.addEventListener('pointerlockchange', () => {
+    lastLockChange = performance.now();
     const locked = document.pointerLockElement === canvas;
     if (locked) {
       if (G.mode === 'paused') resumeGame();
@@ -855,25 +861,17 @@ async function boot() {
   });
 
   /* ----------------------------- Input ----------------------------- */
-  function switchWeapon(id, { instant = false, force = false } = {}) {
-    if (!WEAPON_BY_ID[id]) return false;
-    if (settings.gameMode === 'gungame' && !force && G.mode === 'playing') {
-      hud.showHint('GUN GAME // EARN KILLS TO ESCALATE', 1.4);
-      return false;
+  /** Apply the incoming weapon's ammo, fire mode, finish, muzzle anchor and HUD state. */
+  function commitWeaponState(id, { announce = false } = {}) {
+    const nextId = WEAPON_BY_ID[id] ? id : DEFAULT_WEAPON_ID;
+    const w = WEAPON_BY_ID[nextId];
+    if (nextId !== ps.weaponId) ps.prevWeaponId = ps.weaponId;
+    ps.weaponId = nextId;
+    ps.swapTarget = null;
+    if (!ps.ammoByWeapon[nextId]) {
+      ps.ammoByWeapon[nextId] = { mag: w.magSize, reserve: w.startReserve, fireMode: w.defaultMode };
     }
-    if (id === ps.weaponId && !instant) return false;
-    if (ps.ammoByWeapon[ps.weaponId]) {
-      ps.ammoByWeapon[ps.weaponId].mag = ps.mag;
-      ps.ammoByWeapon[ps.weaponId].reserve = ps.reserve;
-      ps.ammoByWeapon[ps.weaponId].fireMode = ps.fireMode;
-    }
-    if (id !== ps.weaponId) ps.prevWeaponId = ps.weaponId;
-    ps.weaponId = id;
-    const w = getWeapon(id);
-    if (!ps.ammoByWeapon[id]) {
-      ps.ammoByWeapon[id] = { mag: w.magSize, reserve: w.startReserve, fireMode: w.defaultMode };
-    }
-    const st = ps.ammoByWeapon[id];
+    const st = ps.ammoByWeapon[nextId];
     ps.mag = st.mag;
     ps.reserve = st.reserve;
     ps.fireMode = st.fireMode;
@@ -885,21 +883,56 @@ async function boot() {
     ps.autoReloadTimer = 0;
     ps.singleFired = false;
     ps.fireCooldown = 0;
-    input.ads = false;
-    ps.adsActive = false;
-    ps.swapTimer = instant ? 0 : WEAPON_SWAP_TIME;
-    resetRecoilState();
     rig.setFireMode(ps.fireMode);
-    rig.setWeapon(id, { instant });
-    rig.setFinish(progression.getWeaponMastery(id).finishId);
+    rig.setFinish(progression.getWeaponMastery(nextId).finishId);
     effects.setMuzzleParent(rig.viewRifle.userData.muzzle);
     hud.setActiveWeapon(w);
     if (scoreboardOpen) refreshScoreboard();
-    if (!instant) {
+    if (announce) {
       audio.cancelReload();
       audio.playWeaponSwap();
       hud.showHint(`${w.slot} // ${w.name}`, 1.0);
     }
+  }
+
+  /** Resolve any in-flight weapon swap immediately (death, menu, match end, re-switch). */
+  function cancelWeaponSwap() {
+    if (ps.swapTarget || rig.swapT > 0 || rig.pendingSwap) rig.cancelSwap();
+    ps.swapTimer = 0;
+    ps.swapTarget = null;
+  }
+
+  function switchWeapon(id, { instant = false, force = false } = {}) {
+    if (!WEAPON_BY_ID[id]) return false;
+    if (settings.gameMode === 'gungame' && !force && G.mode === 'playing') {
+      hud.showHint('GUN GAME // EARN KILLS TO ESCALATE', 1.4);
+      return false;
+    }
+    const targetId = ps.swapTarget || ps.weaponId;
+    if (id === targetId && !instant) return false;
+    // A switch while another swap is still in flight resolves the pending one first.
+    if (ps.swapTarget) cancelWeaponSwap();
+    if (id === ps.weaponId && !instant) return false;
+    // Persist the live ammo of the weapon we are leaving.
+    if (ps.ammoByWeapon[ps.weaponId]) {
+      ps.ammoByWeapon[ps.weaponId].mag = ps.mag;
+      ps.ammoByWeapon[ps.weaponId].reserve = ps.reserve;
+      ps.ammoByWeapon[ps.weaponId].fireMode = ps.fireMode;
+    }
+    input.ads = false;
+    ps.adsActive = false;
+    resetRecoilState();
+    if (instant) {
+      ps.swapTimer = 0;
+      ps.swapTarget = null;
+      rig.setWeapon(id, { instant: true });
+      commitWeaponState(id, { announce: false });
+      return true;
+    }
+    const fromId = ps.weaponId;
+    ps.swapTimer = WEAPON_SWAP_TIME;
+    ps.swapTarget = id;
+    rig.startSwap(fromId, id, () => commitWeaponState(id, { announce: true }));
     return true;
   }
 
@@ -1122,7 +1155,7 @@ async function boot() {
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') {
       if (G.mode === 'playing') pauseGame();
-      else if (G.mode === 'paused') resumeGame();
+      else if (G.mode === 'paused' && performance.now() - lastLockChange > 260) resumeGame();
       return;
     }
     if (e.code === 'F3') {
@@ -1168,10 +1201,14 @@ async function boot() {
     input.firing = false;
     input.ads = false;
     ps.singleFired = false;
+    keys.clear();
     setScoreboardOpen(false);
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && G.mode === 'playing' && !debugMode) pauseGame();
+    if (document.hidden) {
+      keys.clear();
+      if (G.mode === 'playing' && !debugMode) pauseGame();
+    }
   });
 
   /* ----------------------------- Combat helpers ----------------------------- */
@@ -1207,7 +1244,7 @@ async function boot() {
     return best;
   }
 
-  function raycastCombatants(origin, dir, maxDist, { excludeBot = null, includePlayer = false } = {}) {
+  function raycastCombatants(origin, dir, maxDist, { excludeBot = null, includePlayer = false, shooter = null } = {}) {
     let best = null;
     let bestT = maxDist;
     const ox = origin.x, oy = origin.y, oz = origin.z;
@@ -1250,11 +1287,15 @@ async function boot() {
 
     for (const b of bots.bots) {
       if (!b.alive || b === excludeBot) continue;
+      // Friendly combatants never soak a round: bullets pass straight through allies.
+      if (shooter && !bots.isEnemy(shooter, b.combatant)) continue;
       test('bot', b, b.pos, 0, b.spawnShield > 0);
     }
-    if (includePlayer && player.alive) test('player', null, ps.pos, ps.eyeHeight, player.spawnShield > 0);
+    if (includePlayer && player.alive && (!shooter || bots.isEnemy(shooter, player))) {
+      test('player', null, ps.pos, ps.eyeHeight, player.spawnShield > 0);
+    }
     if (best) {
-      best.point = new THREE.Vector3(ox + dx * best.distance, oy + dy * best.distance, oz + dz * best.distance);
+      best.point = _chPoint.set(ox + dx * best.distance, oy + dy * best.distance, oz + dz * best.distance);
     }
     return best;
   }
@@ -1272,7 +1313,29 @@ async function boot() {
   const _tmp = new THREE.Vector3();
   const _tmp2 = new THREE.Vector3();
   const _dmgProj = new THREE.Vector3();
+  const _chPoint = new THREE.Vector3();
+  const _playerHitPoint = new THREE.Vector3();
+  const _playerHitDir = new THREE.Vector3();
   const _audioListener = { pos: camera.position, yaw: 0 };
+  const _crateHooks = { effects, audio, listener: _audioListener, onDestroy: onCrateDestroyed };
+  // Reusable per-shot aggregation buffers (cleared every shot) so firing allocates nothing.
+  const _hitAggPool = [];
+  let _hitAggCount = 0;
+  function nextHitAgg() {
+    let e = _hitAggPool[_hitAggCount];
+    if (!e) {
+      e = { dmg: 0, headshot: false, point: new THREE.Vector3(), normal: new THREE.Vector3(), dir: new THREE.Vector3() };
+      _hitAggPool[_hitAggCount] = e;
+    }
+    _hitAggCount++;
+    return e;
+  }
+  const _botHits = new Map();
+  const _crateHits = new Map();
+  const _barrelHits = new Map();
+  const _botHits2 = new Map();
+  const _botCrateHits = new Map();
+  const _botBarrelHits = new Map();
   const _worldHit = {
     distance: 0,
     hit: false,
@@ -1796,41 +1859,40 @@ async function boot() {
     _tmp2.set(baseDx, baseDy, baseDz).normalize();
     _upv.crossVectors(_right, _tmp2).normalize();
 
+    const adsAmt = clamp(rig.adsAmount, 0, 1);
     const spd = Math.hypot(ps.velX, ps.velZ);
-    const moveSpread = clamp(spd / 5.0, 0, 1) * (ps.adsActive ? w.moveSpreadAds : w.moveSpreadHip);
-    let spread = (ps.adsActive ? w.adsSpread : w.hipSpread) + moveSpread + ps.bloom + ps.suppression * 0.0045 + (!ps.onGround ? w.airSpread : 0);
+    const moveSpread = clamp(spd / 5.0, 0, 1) * (w.moveSpreadHip + (w.moveSpreadAds - w.moveSpreadHip) * adsAmt);
+    let spread = w.hipSpread + (w.adsSpread - w.hipSpread) * adsAmt + moveSpread + ps.bloom + ps.suppression * 0.0045 + (!ps.onGround ? w.airSpread : 0);
     if (ps.crouching) spread *= 0.72;
 
     const pellets = w.pellets || 1;
-    const pelletSpread = ps.adsActive ? (w.pelletSpreadAds || 0) : (w.pelletSpread || 0);
+    const pelletSpread = (w.pelletSpread || 0) + ((w.pelletSpreadAds || 0) - (w.pelletSpread || 0)) * adsAmt;
     _origin.copy(camera.position);
     const muzzle = rig.getMuzzleWorld(_muzzlePos);
 
-    const botHits = new Map();
-    const crateHits = new Map();
-    const barrelHits = new Map();
+    const botHits = _botHits;
+    botHits.clear();
+    const crateHits = _crateHits;
+    crateHits.clear();
+    const barrelHits = _barrelHits;
+    barrelHits.clear();
+    _hitAggCount = 0;
     let tracerCount = 0;
     let decalCount = 0;
     let anyHit = false;
     let anyHead = false;
     let anyKill = false;
     let anyBarrelHit = false;
-    let smokeDirX = baseDx, smokeDirY = baseDy, smokeDirZ = baseDz;
 
     for (let pi = 0; pi < pellets; pi++) {
       const ang = rand(0, Math.PI * 2);
       const cone = pellets > 1 ? Math.max(0.0005, spread + pelletSpread) : Math.max(0.0005, spread);
       const rad = Math.sqrt(Math.random()) * Math.tan(cone);
       _dir.set(baseDx, baseDy, baseDz).addScaledVector(_right, Math.cos(ang) * rad).addScaledVector(_upv, Math.sin(ang) * rad).normalize();
-      if (pi === 0) {
-        smokeDirX = _dir.x;
-        smokeDirY = _dir.y;
-        smokeDirZ = _dir.z;
-      }
 
       const worldHit = raycastWorld(_origin, _dir, world.colliders, 150, _worldHit);
       const maxD = worldHit.hit ? worldHit.distance : 150;
-      const ch = raycastCombatants(_origin, _dir, maxD, { excludeBot: null, includePlayer: false });
+      const ch = raycastCombatants(_origin, _dir, maxD, { excludeBot: null, includePlayer: false, shooter: player });
       let endPoint;
 
       if (ch) {
@@ -1850,12 +1912,12 @@ async function boot() {
             prev.point.copy(ch.point);
             prev.dir.copy(_dir);
           } else {
-            botHits.set(ch.bot, {
-              dmg,
-              headshot: ch.part === 'head',
-              point: ch.point.clone(),
-              dir: _dir.clone(),
-            });
+            const e = nextHitAgg();
+            e.dmg = dmg;
+            e.headshot = ch.part === 'head';
+            e.point.copy(ch.point);
+            e.dir.copy(_dir);
+            botHits.set(ch.bot, e);
           }
         }
       } else if (worldHit.hit) {
@@ -1879,11 +1941,11 @@ async function boot() {
             prevC.point.copy(worldHit.point);
             prevC.normal.copy(worldHit.normal);
           } else {
-            crateHits.set(cCol.destructibleId, {
-              dmg: cDmg,
-              point: worldHit.point.clone(),
-              normal: worldHit.normal.clone(),
-            });
+            const e = nextHitAgg();
+            e.dmg = cDmg;
+            e.point.copy(worldHit.point);
+            e.normal.copy(worldHit.normal);
+            crateHits.set(cCol.destructibleId, e);
           }
         } else if (decalCount < 4) {
           effects.impact(worldHit.point, worldHit.normal, worldHit.surface);
@@ -1900,7 +1962,8 @@ async function boot() {
     }
 
     if (barrelHits.size > 0 && world.hazards) {
-      barrelHooks.listener = { pos: camera.position, yaw: ps.yaw };
+      _audioListener.yaw = ps.yaw;
+      barrelHooks.listener = _audioListener;
       for (const [bid, dmg] of barrelHits.entries()) {
         const res = world.hazards.damage(bid, dmg, player, barrelHooks);
         if (res.hit) anyBarrelHit = true;
@@ -1908,9 +1971,9 @@ async function boot() {
     }
 
     if (crateHits.size > 0 && world.destructibles) {
-      const cHooks = { effects, audio, listener: { pos: camera.position, yaw: ps.yaw }, onDestroy: onCrateDestroyed };
+      _audioListener.yaw = ps.yaw;
       for (const [cid, agg] of crateHits.entries()) {
-        world.destructibles.damage(cid, agg.dmg, agg.point, agg.normal, cHooks);
+        world.destructibles.damage(cid, agg.dmg, agg.point, agg.normal, _crateHooks);
       }
     }
 
@@ -1934,10 +1997,8 @@ async function boot() {
       audio.hit({ headshot: false, kill: false });
     }
 
-    _dir.set(smokeDirX, smokeDirY, smokeDirZ);
     _playerVel.set(ps.velX, ps.velY, ps.velZ);
     effects.muzzleFlash(w.flashScale || 1);
-    effects.muzzleSmoke(muzzle, _dir);
     effects.ejectShell(rig.getEjectWorld(_tmp2), camera.quaternion, _playerVel, w.shellColor);
     rig.onFire(w);
     audio.playShot({ isPlayer: true, weapon: w.id });
@@ -1947,7 +2008,7 @@ async function boot() {
 
     // Per-weapon recoil curve with velocity impulse climb & horizontal drift
     const moveFactor = 1 + clamp(spd / 5.5, 0, 1) * 0.14;
-    const stanceMul = (ps.adsActive ? 0.8 : 1.12) * (ps.crouching ? 0.68 : 1.0) * moveFactor * (!ps.onGround ? 1.32 : 1.0);
+    const stanceMul = (1.12 - 0.32 * adsAmt) * (ps.crouching ? 0.68 : 1.0) * moveFactor * (!ps.onGround ? 1.32 : 1.0);
     const shotIdx = ps.burstCount;
     const firstShot = shotIdx === 0;
     const baseV = shotIdx === 0 ? w.recoilV[0] : shotIdx < 5 ? w.recoilV[1] : w.recoilV[2];
@@ -1963,16 +2024,17 @@ async function boot() {
     ps.recoilVelYaw += hKick * 24;
     ps.recoilRecoverDelay = (ps.fireMode === 'single' || w.modes.length <= 1) ? 0.065 : 0.095;
 
-    // Visual punch is scaled down while aiming down sights so the sight picture stays readable.
-    const cpMul = (w.camPunchMul || 1.0) * (ps.adsActive ? 0.6 : 1);
+    // Visual punch scales with weapon heft and is reduced while aiming down sights.
+    const cpMul = (w.camPunchMul || 1.0) * (1 - 0.4 * adsAmt) * (0.82 + 0.22 * (w.heft || 1));
     ps.camPunchVelP += vKick * 6.5 * cpMul;
     ps.camPunchVelY += hKick * 4.0 * cpMul;
     ps.camPunchVelR += rand(-1, 1) * 0.08 * stanceMul * cpMul;
 
-    const bloomAdd = ps.adsActive ? w.bloomPerShotAds : w.bloomPerShotHip;
-    const bloomCap = ps.adsActive ? w.bloomMaxAds : w.bloomMaxHip;
+    const bloomAdd = w.bloomPerShotHip + (w.bloomPerShotAds - w.bloomPerShotHip) * adsAmt;
+    const bloomCap = w.bloomMaxHip + (w.bloomMaxAds - w.bloomMaxHip) * adsAmt;
     ps.bloom = Math.min(bloomCap, ps.bloom + bloomAdd);
     ps.barrelHeat = Math.min(12, ps.barrelHeat + 1);
+    if (ps.barrelHeat === 3) ps.barrelSmokeTimer = 0; // first puff right as the barrel gets hot
     ps.burstCount++;
     ps.timeSinceShot = 0;
     ps.fireCooldown = w.fireInterval;
@@ -1987,7 +2049,8 @@ async function boot() {
     const wId = (weaponMeta && weaponMeta.weaponId) || bot.weaponId || 'akm';
     const wName = (weaponMeta && weaponMeta.weaponName) || bot.weaponName || 'KALASAG-47';
     const botFlash = (WEAPON_BY_ID[wId] && WEAPON_BY_ID[wId].flashScale) || 1;
-    audio.playShot({ position: origin, listener: { pos: camera.position, yaw: ps.yaw }, isPlayer: false, gain: 0.92, weapon: wId });
+    _audioListener.yaw = ps.yaw;
+    audio.playShot({ position: origin, listener: _audioListener, isPlayer: false, gain: 0.92, weapon: wId });
 
     const pellets = weaponMeta && weaponMeta.pellets > 1 ? weaponMeta.pellets : 1;
     const pelletSpread = (weaponMeta && weaponMeta.pelletSpread) || 0;
@@ -1998,7 +2061,7 @@ async function boot() {
     if (pellets <= 1) {
       const worldHit = raycastWorld(origin, dir, world.colliders, 125, _worldHit);
       const maxD = worldHit.hit ? worldHit.distance : 125;
-      const ch = raycastCombatants(origin, dir, maxD, { excludeBot: bot, includePlayer: true });
+      const ch = raycastCombatants(origin, dir, maxD, { excludeBot: bot, includePlayer: true, shooter: bot.combatant });
       let endPoint;
       let rayDist = 85;
       let hitPlayer = false;
@@ -2036,16 +2099,13 @@ async function boot() {
         rayDist = worldHit.distance;
         const cCol = worldHit.collider;
         if (cCol && cCol.barrelId !== undefined && world.hazards) {
-          barrelHooks.listener = { pos: camera.position, yaw: ps.yaw };
+          _audioListener.yaw = ps.yaw;
+          barrelHooks.listener = _audioListener;
           world.hazards.damage(cCol.barrelId, perRayDamage * 0.6, bot.combatant, barrelHooks);
           effects.hitSpark(worldHit.point, worldHit.normal, [2.4, 1.15, 0.3], 5);
         } else if (cCol && cCol.destructibleId !== undefined && world.destructibles) {
-          world.destructibles.damage(cCol.destructibleId, perRayDamage * 0.45, worldHit.point, worldHit.normal, {
-            effects,
-            audio,
-            listener: { pos: camera.position, yaw: ps.yaw },
-            onDestroy: onCrateDestroyed,
-          });
+          _audioListener.yaw = ps.yaw;
+          world.destructibles.damage(cCol.destructibleId, perRayDamage * 0.45, worldHit.point, worldHit.normal, _crateHooks);
         } else {
           effects.impact(worldHit.point, worldHit.normal, worldHit.surface);
         }
@@ -2063,13 +2123,17 @@ async function boot() {
     _bRight.normalize();
     _bUp.crossVectors(_bRight, dir).normalize();
 
-    const botHits = new Map();
-    const botCrateHits = new Map();
-    const botBarrelHits = new Map();
+    const botHits = _botHits2;
+    botHits.clear();
+    const botCrateHits = _botCrateHits;
+    botCrateHits.clear();
+    const botBarrelHits = _botBarrelHits;
+    botBarrelHits.clear();
+    _hitAggCount = 0;
     let playerDmg = 0;
     let playerHead = false;
-    let playerHitPoint = null;
-    let playerHitDir = null;
+    let playerHit = false;
+    let playerHitDirSet = false;
     let whizTriggered = false;
     let decalCount = 0;
     let tracerCount = 0;
@@ -2081,7 +2145,7 @@ async function boot() {
 
       const worldHit = raycastWorld(origin, _bDir, world.colliders, 90, _worldHit);
       const maxD = worldHit.hit ? worldHit.distance : 90;
-      const ch = raycastCombatants(origin, _bDir, maxD, { excludeBot: bot, includePlayer: true });
+      const ch = raycastCombatants(origin, _bDir, maxD, { excludeBot: bot, includePlayer: true, shooter: bot.combatant });
       let endPoint;
       let rayDist = 65;
 
@@ -2095,8 +2159,12 @@ async function boot() {
             const mult = ch.part === 'head' ? 1.55 : ch.part === 'legs' ? 0.72 : 1.0;
             playerDmg += perRayDamage * mult;
             if (ch.part === 'head') playerHead = true;
-            playerHitPoint = ch.point;
-            if (!playerHitDir) playerHitDir = _bDir.clone();
+            playerHit = true;
+            _playerHitPoint.copy(ch.point);
+            if (!playerHitDirSet) {
+              _playerHitDir.copy(_bDir);
+              playerHitDirSet = true;
+            }
           }
         } else {
           const other = ch.bot;
@@ -2108,12 +2176,12 @@ async function boot() {
               if (ch.part === 'head') prev.headshot = true;
               prev.point.copy(ch.point);
             } else {
-              botHits.set(other, {
-                dmg: perRayDamage * mult,
-                headshot: ch.part === 'head',
-                point: ch.point.clone(),
-                dir: _bDir.clone(),
-              });
+              const e = nextHitAgg();
+              e.dmg = perRayDamage * mult;
+              e.headshot = ch.part === 'head';
+              e.point.copy(ch.point);
+              e.dir.copy(_bDir);
+              botHits.set(other, e);
             }
           }
         }
@@ -2128,11 +2196,11 @@ async function boot() {
           if (prevC) {
             prevC.dmg += perRayDamage * 0.45;
           } else {
-            botCrateHits.set(cCol.destructibleId, {
-              dmg: perRayDamage * 0.45,
-              point: worldHit.point.clone(),
-              normal: worldHit.normal.clone(),
-            });
+            const e = nextHitAgg();
+            e.dmg = perRayDamage * 0.45;
+            e.point.copy(worldHit.point);
+            e.normal.copy(worldHit.normal);
+            botCrateHits.set(cCol.destructibleId, e);
           }
         } else if (decalCount < 3) {
           effects.impact(worldHit.point, worldHit.normal, worldHit.surface);
@@ -2152,16 +2220,17 @@ async function boot() {
     }
 
     if (botBarrelHits.size > 0 && world.hazards) {
-      barrelHooks.listener = { pos: camera.position, yaw: ps.yaw };
+      _audioListener.yaw = ps.yaw;
+      barrelHooks.listener = _audioListener;
       for (const [bid, dmg] of botBarrelHits.entries()) {
         world.hazards.damage(bid, dmg, bot.combatant, barrelHooks);
       }
     }
 
     if (botCrateHits.size > 0 && world.destructibles) {
-      const cHooks = { effects, audio, listener: { pos: camera.position, yaw: ps.yaw }, onDestroy: onCrateDestroyed };
+      _audioListener.yaw = ps.yaw;
       for (const [cid, agg] of botCrateHits.entries()) {
-        world.destructibles.damage(cid, agg.dmg, agg.point, agg.normal, cHooks);
+        world.destructibles.damage(cid, agg.dmg, agg.point, agg.normal, _crateHooks);
       }
     }
 
@@ -2171,7 +2240,7 @@ async function boot() {
         weaponName: wName,
         sourcePos: origin,
       });
-      if (playerHitPoint) effects.hitSpark(playerHitPoint, playerHitDir || dir, [1.5, 0.55, 0.35], 7);
+      if (playerHit) effects.hitSpark(_playerHitPoint, playerHitDirSet ? _playerHitDir : dir, [1.5, 0.55, 0.35], 7);
     }
 
     for (const [other, agg] of botHits.entries()) {
@@ -2235,6 +2304,7 @@ async function boot() {
 
   function killPlayer(killer, info = {}) {
     if (!player.alive) return;
+    cancelWeaponSwap();
     player.alive = false;
     player.hp = 0;
     player.deaths++;
@@ -2528,14 +2598,10 @@ async function boot() {
             return;
           }
           const nextWid = GUN_GAME_LADDER[gg.tier];
-          switchWeapon(nextWid, { instant: false, force: true });
           const nw = getWeapon(nextWid);
-          ps.mag = nw.magSize;
-          ps.reserve = nw.startReserve;
-          if (ps.ammoByWeapon[nextWid]) {
-            ps.ammoByWeapon[nextWid].mag = nw.magSize;
-            ps.ammoByWeapon[nextWid].reserve = nw.startReserve;
-          }
+          // Seed the new tier's weapon before switching so the swap-in applies full ammo.
+          ps.ammoByWeapon[nextWid] = { mag: nw.magSize, reserve: nw.startReserve, fireMode: nw.defaultMode };
+          switchWeapon(nextWid, { instant: false, force: true });
           player.hp = Math.min(100, player.hp + 25);
           audio.playTierUp();
           hud.showHint(`TIER UP // ${nw.name}`, 2.0);
@@ -2556,7 +2622,7 @@ async function boot() {
             weaponName: getWeapon().name,
           });
         }
-      } else if (killer && killer.kind === 'bot' && killer.bot.kills >= WIN_KILLS) {
+      } else if (killer && killer.kind === 'bot' && killer.bot.kills >= GUN_GAME_BOT_TARGET) {
         endMatch(killer, 'score');
       }
     } else if (!isConquest) {
@@ -2615,6 +2681,7 @@ async function boot() {
   }
 
   function respawnPlayer() {
+    cancelWeaponSwap();
     choosePlayerSpawn();
     const w = getWeapon();
     ps.eyeHeight = 1.68;
@@ -2708,6 +2775,7 @@ async function boot() {
     audio.init();
     audio.setVolume(settings.volume);
     audio.resume();
+    cancelWeaponSwap();
     bots.setDifficulty(settings.difficulty);
     const isConquest = settings.gameMode === 'conquest';
     const isGunGame = settings.gameMode === 'gungame';
@@ -2718,6 +2786,10 @@ async function boot() {
     G.damageFlash = 0;
     G.winner = null;
     G.endReason = null;
+    quality.warmup = 1.2;
+    quality.windowTime = 0;
+    quality.windowFrames = 0;
+    quality.goodWindows = 0;
     matchFirstBloodDone = false;
     activeBarrages.length = 0;
     gg.tier = 0;
@@ -2736,7 +2808,7 @@ async function boot() {
     ps.streakAwarded.clear();
     Object.assign(ps, {
       velX: 0, velZ: 0, velY: 0, yaw: 0, pitch: 0, eyeHeight: 1.68, onGround: true, crouching: false, wantUncrouch: false,
-      sprinting: false, adsActive: false, lean: 0,
+      sprinting: false, adsActive: false, lean: 0, swapTimer: 0, swapTarget: null,
       slideTimer: 0, slideGraceTimer: 0, slideCooldown: 0, slideDirX: 0, slideDirZ: 0, slideDustTimer: 0, slideInitSpeed: SLIDE_INIT_SPEED,
       stamina: STAMINA_MAX, staminaDelay: 0, tacSprint: false, exhausted: false, shiftPrev: false, shiftHold: 0, lastShiftTap: -9, tacTapQueued: false,
       barrelHeat: 0, barrelSmokeTimer: 0,
@@ -2887,6 +2959,7 @@ async function boot() {
 
   function endMatch(winner, reason = 'score') {
     if (G.mode === 'ended') return;
+    cancelWeaponSwap();
     G.mode = 'ended';
     G.winner = winner;
     G.endReason = reason;
@@ -3006,6 +3079,7 @@ async function boot() {
   }
 
   function enterMenu() {
+    cancelWeaponSwap();
     G.mode = 'menu';
     G.menuTime = 0;
     G.damageFlash = 0;
@@ -3142,7 +3216,7 @@ async function boot() {
     }
     ps.tacTapQueued = false;
     if (wasSprinting && !ps.sprinting && input.firing) ps.sprintOutTimer = 0.09;
-    ps.adsActive = input.ads && !ps.reloading && !ps.sprinting && !ps.tacSprint;
+    ps.adsActive = input.ads && !ps.reloading && !ps.sprinting && !ps.tacSprint && ps.swapTimer <= 0;
 
     const w = getWeapon();
     let speed = (ps.crouching ? 3.2 : ps.tacSprint ? TAC_SPRINT_SPEED : ps.sprinting ? 8.8 : ps.adsActive ? 4.0 : 6.0) * (w.moveMul || 1.0);
@@ -3262,7 +3336,7 @@ async function boot() {
     if (vres.landed && vres.impactSpeed > 2.2) {
       audio.land(vres.impactSpeed);
       rig.onLand(vres.impactSpeed);
-      ps.landDipVel -= clamp(vres.impactSpeed / 12, 0.2, 1.1) * 1.1;
+      ps.landDipVel -= clamp(vres.impactSpeed / 12, 0.2, 1.1) * 1.1 * (0.75 + 0.35 * (w.heft || 1));
     }
 
     const eyeTarget = ps.slideTimer > 0 ? 0.96 : ps.crouching ? 1.12 : 1.68;
@@ -3496,10 +3570,10 @@ async function boot() {
       // Barrel heat: long bursts leave the muzzle smoking after the shooting stops.
       if (ps.barrelHeat > 0) {
         if (ps.timeSinceShot > 0.42) ps.barrelHeat = Math.max(0, ps.barrelHeat - dt * 1.7);
-        if (ps.barrelHeat >= 3 && ps.timeSinceShot > 0.045) {
+        if (ps.barrelHeat >= 2 && ps.timeSinceShot > 0.045) {
           ps.barrelSmokeTimer -= dt;
           if (ps.barrelSmokeTimer <= 0) {
-            ps.barrelSmokeTimer = 0.11;
+            ps.barrelSmokeTimer = 0.09;
             const cpB = Math.cos(ps.pitch);
             _dir.set(-Math.sin(ps.yaw) * cpB, Math.sin(ps.pitch), -Math.cos(ps.yaw) * cpB);
             effects.muzzleSmoke(rig.getMuzzleWorld(_muzzlePos), _dir);
@@ -3571,6 +3645,13 @@ async function boot() {
       listener: _audioListener,
       onDestroy: onCrateDestroyed,
     });
+    if (world.destructibles && world.destructibles.shadowDirty) {
+      world.destructibles.shadowDirty = false;
+      if (renderer.shadowMap.enabled) {
+        renderer.shadowMap.needsUpdate = true;
+        shadowRefreshCount++;
+      }
+    }
 
     bots.update(dt);
     if (G.mode !== 'playing') return;
@@ -3677,7 +3758,14 @@ async function boot() {
   window.addEventListener('resize', onResize);
 
   function tuneQuality(rawDt) {
-    if (quality.frozen || G.mode === 'paused' || document.hidden) return;
+    if (quality.frozen || G.mode !== 'playing' || document.hidden) return;
+    // Ignore hitches (tab switch, shader compile) so they never tank the resolution permanently.
+    if (rawDt > 0.25) {
+      quality.windowTime = 0;
+      quality.windowFrames = 0;
+      quality.warmup = Math.max(quality.warmup, 0.3);
+      return;
+    }
     const dt = Math.min(rawDt, 0.2);
     if (quality.warmup > 0) {
       quality.warmup -= dt;
@@ -3702,13 +3790,22 @@ async function boot() {
       } else if (quality.preset !== 'low' && bloomPass.enabled && avg > 1 / 30) {
         bloomPass.enabled = false;
         quality.bloom = false;
+        quality.bloomDropped = true;
       }
     } else if (avg < upThresh) {
       quality.goodWindows++;
-      if (quality.goodWindows >= 4 && quality.scale < quality.maxScale - 0.001) {
-        quality.scale = Math.min(quality.maxScale, quality.scale + 0.05);
-        quality.goodWindows = 0;
-        applyRenderSize();
+      if (quality.goodWindows >= 4) {
+        if (quality.bloomDropped && !boost && quality.preset !== 'low') {
+          // FPS recovered: bring bloom back before spending the headroom on resolution.
+          bloomPass.enabled = true;
+          quality.bloom = true;
+          quality.bloomDropped = false;
+          quality.goodWindows = 0;
+        } else if (quality.scale < quality.maxScale - 0.001) {
+          quality.scale = Math.min(quality.maxScale, quality.scale + 0.05);
+          quality.goodWindows = 0;
+          applyRenderSize();
+        }
       }
     } else {
       quality.goodWindows = 0;
@@ -3820,6 +3917,7 @@ async function boot() {
             sliding: ps.slideTimer > 0, multiKill: ps.multiKillCount, nemesisName: ps.nemesisName,
             stamina: +ps.stamina.toFixed(1), tacSprint: ps.tacSprint, exhausted: ps.exhausted,
             barrelHeat: +ps.barrelHeat.toFixed(1), scoped: !!player.scoped,
+            adsActive: ps.adsActive, swapTarget: ps.swapTarget,
           },
           bots: bots.bots.map((b) => ({
             name: b.def.name, team: b.team, alive: b.alive, hp: b.hp, kills: b.kills, deaths: b.deaths, state: b.state,
@@ -3847,7 +3945,10 @@ async function boot() {
             killsPerTier: GUN_GAME_KILLS_PER_TIER,
             totalTiers: GUN_GAME_LADDER.length,
             weaponId: GUN_GAME_LADDER[gg.tier] || null,
+            botTarget: GUN_GAME_BOT_TARGET,
           },
+          difficultyLive: bots.difficultyKey,
+          shadowUpdates: shadowRefreshCount,
           fps: G.fps,
           endReason: G.endReason,
           winner: G.winner ? (typeof G.winner === 'string' ? G.winner : (G.winner.kind === 'player' ? 'YOU' : G.winner.name)) : null,
@@ -4016,7 +4117,11 @@ async function boot() {
         }
         return { simulated: +t.toFixed(3), state: this.getState() };
       },
-      renderNow() { renderer.info.reset(); renderFrame(true); },
+      renderNow() {
+        renderer.info.reset();
+        if (renderer.shadowMap.enabled) renderer.shadowMap.needsUpdate = true;
+        renderFrame();
+      },
       getComposer() { return composer; },
       getBloomPass() { return bloomPass; },
       getGradePass() { return gradePass; },

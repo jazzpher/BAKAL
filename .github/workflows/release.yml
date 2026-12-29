@@ -22,6 +22,23 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Verify the committed build matches the source
+        run: |
+          set -euo pipefail
+          cd bakal-ffa
+          npm ci --no-audit --no-fund
+          npm run build
+          cd ..
+          if ! cmp -s bakal-ffa/dist/index.html BAKAL-FFA.html; then
+            echo "::error::BAKAL-FFA.html is stale: rebuild with 'cd bakal-ffa && npm run build && cp dist/index.html ../BAKAL-FFA.html' and commit both files."
+            exit 1
+          fi
+
       - name: Publish or update the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,6 +95,21 @@ jobs:
           tagged=$(git tag -l 'v[0-9]*' --points-at HEAD)
           if [ "${GITHUB_REF_TYPE}" = "branch" ] && [ -z "$tagged" ]; then
             current=$(git tag -l 'v[0-9]*' --sort=v:refname | tail -n1)
+            # Docs-only pushes do not warrant a new build: skip when no game code changed.
+            if [ -n "$current" ]; then
+              changed=$(git diff --name-only "$current..HEAD" || true)
+              code_changed=false
+              for f in $changed; do
+                case "$f" in
+                  bakal-ffa/src/*|bakal-ffa/index.html|BAKAL-FFA.html|bakal-ffa/package.json|bakal-ffa/package-lock.json|bakal-ffa/vite.config.js)
+                    code_changed=true ;;
+                esac
+              done
+              if [ "$code_changed" != true ]; then
+                echo "No game-code changes since $current; skipping release."
+                exit 0
+              fi
+            fi
             if [ -z "$current" ]; then
               next="v1.0.0"
             else

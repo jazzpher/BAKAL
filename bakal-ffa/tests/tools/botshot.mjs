@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DIST = path.resolve(__dirname, '..', 'dist');
+const DIST = path.resolve(__dirname, '..', '..', 'dist');
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const f = path.join(DIST, u.pathname === '/' ? 'index.html' : u.pathname);
@@ -30,5 +30,5 @@ await page.evaluate(async () => {
   window.__q = q;
 });
 console.log(JSON.stringify(await page.evaluate(() => window.__q)));
-await page.screenshot({ path: path.join(__dirname, '..', 'shots', 'opt-bot-1600.png') });
+await page.screenshot({ path: path.join(__dirname, '..', '..', 'shots', 'opt-bot-1600.png') });
 await browser.close(); server.close();

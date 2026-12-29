@@ -101,6 +101,9 @@ export class DestructibleManager {
     this.colliders = colliders;
     this.crates = [];
     this.byId = new Map();
+    // Set when a crate is destroyed, collapses or lands: the main loop refreshes
+    // the frozen static shadow map once per event instead of every frame.
+    this.shadowDirty = false;
 
     const count = Math.max(1, crateDefs.length);
     const { woodGeo, strapGeo } = buildCrateGeometries();
@@ -279,6 +282,7 @@ export class DestructibleManager {
       const other = this.crates[i];
       if (!other.destroyed && other.stackId === destroyedCrate.stackId && other.tier > destroyedCrate.tier) {
         other.falling = true;
+        this.shadowDirty = true;
       }
     }
   }
@@ -309,6 +313,7 @@ export class DestructibleManager {
       rec.falling = false;
       rec.vy = 0;
       rec.collider.disabled = true;
+      this.shadowDirty = true;
       this._syncCrateVisual(rec);
       this.woodMesh.instanceMatrix.needsUpdate = true;
       if (this.woodMesh.instanceColor) this.woodMesh.instanceColor.needsUpdate = true;
@@ -390,6 +395,7 @@ export class DestructibleManager {
           const impact = -rec.vy;
           rec.vy = 0;
           rec.falling = false;
+          this.shadowDirty = true;
           rec.collider.minY = rec.baseY;
           rec.collider.maxY = rec.baseY + rec.size;
           if (impact > 2.2) {
@@ -475,6 +481,7 @@ export class DestructibleManager {
     this.woodMesh.instanceMatrix.needsUpdate = true;
     if (this.woodMesh.instanceColor) this.woodMesh.instanceColor.needsUpdate = true;
     this.strapMesh.instanceMatrix.needsUpdate = true;
+    this.shadowDirty = true;
 
     for (let i = 0; i < PLANK_CAP; i++) {
       this.planks[i].active = false;
