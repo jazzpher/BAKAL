@@ -1723,7 +1723,7 @@ export class WeaponRig {
     if (sprinting || tacSprinting || adsTarget > 0.2 || !alive || this.reloadActive) this.inspectActive = false;
 
     const adsGoal = alive && this.swapT <= 0 ? adsTarget : 0;
-    this.ads += (adsGoal - this.ads) * (1 - Math.exp(-dt * (adsGoal > this.ads ? 14 : 10)));
+    this.ads += (adsGoal - this.ads) * (1 - Math.exp(-dt * (adsGoal > this.ads ? 11.5 / this.heft : 12)));
     // Sprint blend: fast lower into a sprint, slower raise with a short settle dip coming out.
     if (!this._wasSprint && sprinting && alive) this.sprintExitT = 0;
     if (this._wasSprint && !sprinting && alive && this.sprint > 0.35) this.sprintExitT = 0.17;

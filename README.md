@@ -75,7 +75,7 @@ Sa pause menu: **Resume**, **Restart match**, o **Leave to menu**; pwedeng baguh
 
 ## Tips
 
-- Tumingin sa ulo: 2 headshots (o 1 headshot + 1 body shot) ay tapos na. Ang 3 body shots ay kill din.
+- Sa KALASAG-47, apat na tama sa katawan o dalawang headshot ang kailangan sa loob ng 18 m laban sa 100 HP. Sa malayo, gumamit ng maiikling burst at sumilong sa pagitan ng putok.
 - Huwag mag-sprint papasok sa gitna — mag-ADS bago sumilip sa corners. Ang tactical sprint ay para sa paglipat ng posisyon, hindi sa labanan.
 - Ang bawat kill ay nagbibigay ng +30 reserve rounds. Mag-reload kapag safe.
 - May spawn shield ka sandali pagka-respawn; gamitin ang oras na iyon para makahanap ng cover.

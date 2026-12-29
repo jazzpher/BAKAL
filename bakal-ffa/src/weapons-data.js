@@ -1,7 +1,6 @@
 /* ---------------------------------------------------------------------------
    Weapon catalog for BAKAL's 5-weapon procedural arsenal.
-   Slot 1 (`akm`) preserves every tuned baseline stat so existing gameplay
-   behavior and tests remain exact.
+   Rifle falloff starts inside the yard's mid-range lanes.
    --------------------------------------------------------------------------- */
 
 export const WEAPONS = [
@@ -25,10 +24,10 @@ export const WEAPONS = [
     pellets: 1,
     pelletSpread: 0,
     pelletSpreadAds: 0,
-    damage: 36,
-    damageFar: 31,
-    falloffStart: 34,
-    falloffEnd: 62,
+    damage: 30,
+    damageFar: 22,
+    falloffStart: 18,
+    falloffEnd: 44,
     headMult: 1.72,
     legMult: 0.67,
     modes: ['auto', 'single'],
@@ -76,10 +75,10 @@ export const WEAPONS = [
     pellets: 1,
     pelletSpread: 0,
     pelletSpreadAds: 0,
-    damage: 30,
-    damageFar: 25,
-    falloffStart: 32,
-    falloffEnd: 62,
+    damage: 26,
+    damageFar: 19,
+    falloffStart: 14,
+    falloffEnd: 46,
     headMult: 1.70,
     legMult: 0.68,
     modes: ['auto', 'single'],

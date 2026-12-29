@@ -2274,7 +2274,7 @@ export class AudioEngine {
     src.start(ctx.currentTime + 0.002);
   }
 
-  playBulletWhiz(pan = 0) {
+  playBulletWhiz(pan = 0, proximity = 0.5) {
     if (!this.ctx || this.ctx.state !== 'running' || !this.whizBuffers.length) return;
     if (this.activeWhizzes >= 4) return;
     const ctx = this.ctx;
@@ -2290,7 +2290,7 @@ export class AudioEngine {
     const panner = ctx.createStereoPanner();
     panner.pan.value = clamp(pan, -1, 1);
 
-    const out = this._gain(rand(0.3, 0.4));
+    const out = this._gain(rand(0.21, 0.26) + proximity * 0.3);
     src.connect(panner);
     panner.connect(out);
     out.connect(this.sfxBus);

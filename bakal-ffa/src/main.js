@@ -1804,8 +1804,11 @@ async function boot() {
     const rz = -Math.sin(ps.yaw);
     const hLen = Math.hypot(dx, dz) || 1;
     const pan = clamp((dx * rx + dz * rz) / hLen, -1, 1);
-    audio.playBulletWhiz(pan);
-    addSuppression(clamp((1 - missDist / 2.4) * 0.34, 0.08, 0.34));
+    const proximity = 1 - missDist / 2.4;
+    audio.playBulletWhiz(pan, proximity);
+    // Directional flinch is visual only; a near miss never redirects a shot.
+    ps.camPunchVelR += pan * proximity * 0.12;
+    addSuppression(0.08 + proximity * proximity * 0.42);
     return true;
   }
 
@@ -1862,7 +1865,7 @@ async function boot() {
     const adsAmt = clamp(rig.adsAmount, 0, 1);
     const spd = Math.hypot(ps.velX, ps.velZ);
     const moveSpread = clamp(spd / 5.0, 0, 1) * (w.moveSpreadHip + (w.moveSpreadAds - w.moveSpreadHip) * adsAmt);
-    let spread = w.hipSpread + (w.adsSpread - w.hipSpread) * adsAmt + moveSpread + ps.bloom + ps.suppression * 0.0045 + (!ps.onGround ? w.airSpread : 0);
+    let spread = w.hipSpread + (w.adsSpread - w.hipSpread) * adsAmt + moveSpread + ps.bloom + (!ps.onGround ? w.airSpread : 0);
     if (ps.crouching) spread *= 0.72;
 
     const pellets = w.pellets || 1;
@@ -2030,7 +2033,9 @@ async function boot() {
     ps.camPunchVelY += hKick * 4.0 * cpMul;
     ps.camPunchVelR += rand(-1, 1) * 0.08 * stanceMul * cpMul;
 
-    const bloomAdd = w.bloomPerShotHip + (w.bloomPerShotAds - w.bloomPerShotHip) * adsAmt;
+    // When aimed, let visible recoil dominate over random dispersion.
+    const aimedBloom = w.bloomPerShotAds * (w.defaultMode === 'auto' ? 0.55 : 1);
+    const bloomAdd = w.bloomPerShotHip + (aimedBloom - w.bloomPerShotHip) * adsAmt;
     const bloomCap = w.bloomMaxHip + (w.bloomMaxAds - w.bloomMaxHip) * adsAmt;
     ps.bloom = Math.min(bloomCap, ps.bloom + bloomAdd);
     ps.barrelHeat = Math.min(12, ps.barrelHeat + 1);
@@ -3215,7 +3220,7 @@ async function boot() {
       ps.tacSprint = true;
     }
     ps.tacTapQueued = false;
-    if (wasSprinting && !ps.sprinting && input.firing) ps.sprintOutTimer = 0.09;
+    if (wasSprinting && !ps.sprinting) ps.sprintOutTimer = 0.14 * getWeapon().heft;
     ps.adsActive = input.ads && !ps.reloading && !ps.sprinting && !ps.tacSprint && ps.swapTimer <= 0;
 
     const w = getWeapon();
@@ -3589,7 +3594,12 @@ async function boot() {
       const canSingle = ps.fireMode === 'auto' || !ps.singleFired;
       if (input.firing && canSingle && !ps.reloading && !ps.sprinting && ps.sprintOutTimer <= 0 && ps.swapTimer <= 0) {
         if (ps.mag > 0) {
-          if (ps.fireCooldown <= 0) fireShot();
+          if (ps.fireCooldown <= 1e-8) {
+            // Carry only this frame's overshoot during a continuous burst.
+            const carry = ps.fireMode === 'auto' && ps.timeSinceShot <= getWeapon().fireInterval + dt + 1e-8
+              ? Math.min(dt, Math.max(0, -ps.fireCooldown)) : 0;
+            if (fireShot()) ps.fireCooldown -= carry;
+          }
         } else if (ps.reserve > 0) {
           if (ps.autoReloadTimer <= 0) startReload();
         } else if (ps.dryCooldown <= 0) {
